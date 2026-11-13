@@ -1,6 +1,6 @@
 package main
 
-//Client interface
+// Client interface
 type Client interface {
 	// create an empty file. Returns an error if the request fails.
 	Create(path string) error

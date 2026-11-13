@@ -6,17 +6,17 @@ import (
 	"time"
 )
 
-
 const (
 	timeoutMillis = 500
+	delay         = 500
 )
 
-type clientStuff struct{
-	c client
+type clientStuff struct {
+	c   client
 	err error
 }
 
-//tests master connects with client and chunkservers i took the code from p0 ngl some stuff needs fixing
+// tests master connects with client and chunkservers i took the code from p0 ngl some stuff needs fixing
 func TestBasicCorrectness(t *testing.T) {
 	fmt.Println("Running TestBasicCorrectness.")
 	input := make(chan error)
@@ -31,7 +31,7 @@ func TestBasicCorrectness(t *testing.T) {
 		t.Error("Test timed out.")
 	case err := <-input:
 		if err != nil {
-			t.Error("Error, got result", err, ", expected 4 (=2^2).")
+			t.Error("Error, got result", err)
 		}
 	}
 
@@ -45,7 +45,7 @@ func TestBasicCorrectness(t *testing.T) {
 		t.Error("Test timed out.")
 	case err := <-input:
 		if err != nil {
-			t.Error("Error, got result", err, ", expected 4 (=2^2).")
+			t.Error("Error, got result", err)
 		}
 	}
 
@@ -58,8 +58,31 @@ func TestBasicCorrectness(t *testing.T) {
 		t.Error("Test timed out.")
 	case err := <-input:
 		if err != nil {
-			t.Error("Error, got result", err, ", expected 4 (=2^2).")
+			t.Error("Error, got result", err)
 		}
 	}
+	time.Sleep(time.Duration(delay) * time.Millisecond)
+	fmt.Printf("yay\n")
+}
+
+// idk
+func TestIdk(t *testing.T) {
+	fmt.Println("Running.")
+	var err error
+	err = newMaster(1234)
+	err = newChunkServer("localhost:1234", 2345)
+	err = newChunkServer("localhost:1234", 2346)
+	err = newChunkServer("localhost:1234", 2347)
+	c, err := NewClient("localhost:1234")
+	err = c.Create("hi")
+	err = c.Delete("hi")
+	err = c.Create("hii")
+	err = c.Delete("hii")
+	err = c.Create("hiii")
+	err = c.Delete("hiii")
+	if err != nil {
+		t.Error("Error, something went wrong", err)
+	}
+	time.Sleep(time.Duration(delay) * time.Millisecond)
 	fmt.Printf("yay\n")
 }

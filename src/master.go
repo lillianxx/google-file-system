@@ -1,26 +1,31 @@
 package main
 
 import (
+	"bufio"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
-	"bufio"
 	"strings"
 	//"fmt"
 )
 
-type master struct{
-	ln net.Listener
+type master struct {
+	ln      net.Listener
+	fileMap map[string]*file //map[file name/path] --> file info
 }
 
-type chunkServerMetadata struct{
-
+type file struct {
+}
+type chunkServerMetadata struct {
+	port int
 }
 
 // create new master
-func newMaster(port int) (error) {
+func newMaster(port int) error {
 	//initialize master struct
 	master := &master{}
+	master.fileMap = make(map[string]*file)
 
 	//start listening
 	var portstr = ":" + strconv.Itoa(port)
@@ -34,40 +39,42 @@ func newMaster(port int) (error) {
 	return nil
 }
 
-//goroutine that listens for client and chunkServer requests
+// goroutine that listens for client and chunkServer join requests
 func (m *master) listen(ln net.Listener) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			break
-		}	
+		}
 		go m.handleconnection(conn)
 	}
 }
 
 // goroutine for each client/chunkserver that connects
-// returns when error or other party disconnects 
+// returns when error or other party disconnects
 // first read checks if connecting party is client or chunkserver
 // if client: wait for requests and respond
 // if chunkserver: store the metadata needed for it? idk
 func (m *master) handleconnection(conn net.Conn) {
+	//create reader, parse first message and decides if it's a client or chunkserver
 	reader := bufio.NewReader(conn)
-
 	msgBytes, err := reader.ReadBytes('\n')
 	if err != nil {
+		fmt.Print("reader error?")
 		conn.Close()
 		return
 	}
-
-	//parse message and decides if it's a client or chunkserver
 	var msg = string(msgBytes)
 	msg = strings.Trim(msg, "\n")
-	switch msg {
+	splitmsg := strings.Split(msg, " ")
+
+	switch splitmsg[0] {
 	case "client":
 		//listen for client requests
 		for {
 			msgBytes, err := reader.ReadBytes('\n')
 			if err != nil {
+				fmt.Print("reader error?")
 				conn.Close()
 				return
 			}
@@ -75,14 +82,51 @@ func (m *master) handleconnection(conn net.Conn) {
 			//parse client message
 			var msg = string(msgBytes)
 			msg = strings.Trim(msg, "\n")
-
-			//do stuff + probably send a response
-
-
+			splitmsg := strings.Split(msg, " ")
+			switch splitmsg[0] {
+			case "Create":
+				_, ok := m.fileMap[splitmsg[1]]
+				if ok {
+					conn.Write([]byte("error\n"))
+				} else {
+					f := &file{}
+					m.fileMap[splitmsg[1]] = f
+					conn.Write([]byte("ok\n"))
+				}
+			case "Delete":
+				_, ok := m.fileMap[splitmsg[1]]
+				if ok {
+					//delete stored metadata
+					conn.Write([]byte("ok\n"))
+				} else {
+					conn.Write([]byte("error\n"))
+				}
+			case "Open":
+				_, ok := m.fileMap[splitmsg[1]]
+				if ok {
+					//what does client need?
+					conn.Write([]byte("ok\n"))
+				} else {
+					conn.Write([]byte("error\n"))
+				}
+			case "Read":
+				a := 1 //placeholder
+				a++
+			case "RecordAppend":
+				a := 1 //placeholder
+				a++
+			}
 		}
 	case "chunkServer":
 		//initialize stuff for this chunkserver
-
+		chunkServer := &chunkServerMetadata{}
+		port, err := strconv.Atoi(splitmsg[1])
+		if err != nil {
+			fmt.Print("read port error?")
+			conn.Close()
+			return
+		}
+		chunkServer.port = port
 
 		//listen for whatever this chunkserver sends
 		for {
@@ -90,6 +134,7 @@ func (m *master) handleconnection(conn net.Conn) {
 			if err != nil {
 				//do stuff to delete this chunkserver's metadata
 
+				fmt.Print("reader error?")
 				conn.Close()
 				return
 			}
@@ -98,12 +143,8 @@ func (m *master) handleconnection(conn net.Conn) {
 			var msg = string(msgBytes)
 			msg = strings.Trim(msg, "\n")
 
-			//do stuff
-
-
 		}
 	default: //not chunkserver or client (improper req msg?)
 		return
 	}
 }
-
