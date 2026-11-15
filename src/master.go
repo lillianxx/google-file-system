@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"io"
 	//"fmt"
 )
 
@@ -37,6 +38,7 @@ func newMaster(port int) (*master, error) {
 	//initialize master struct
 	master := &master{}
 	master.fileMap = make(map[string]*file)
+	master.chunkServers = make(map[string]*chunkServerMetadata)
 
 	//start listening
 	var portstr = ":" + strconv.Itoa(port)
@@ -71,7 +73,10 @@ func (m *master) handleconnection(conn net.Conn) {
 	reader := bufio.NewReader(conn)
 	msgBytes, err := reader.ReadBytes('\n')
 	if err != nil {
-		fmt.Print("reader error?")
+		if err != io.EOF {               // EOF = 对方正常关闭连接，不用打印
+			fmt.Println("reader error:", err)
+		}
+		// fmt.Print("reader error?")
 		conn.Close()
 		return
 	}
