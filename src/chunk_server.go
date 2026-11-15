@@ -8,14 +8,29 @@ import (
 	"strconv"
 )
 
+const(
+	length = 10000
+)
+
 type chunkServer struct {
 	conn net.Conn
 	ln   net.Listener // listen for client connection
 	done chan struct{} // exit goroutine
+
+	offsetMap map[uint64]int // mapping chunkhandle to diskoffset
+	disk []chunk // slice of chunk 
+}
+
+type chunk struct {
+	content [length]byte // each chunk contains an fixed size of bytes
 }
 
 func newChunkServer(hostport string, port int) (*chunkServer, error) {
-	cs := &chunkServer{done: make(chan struct{})}
+	cs := &chunkServer{
+		done: make(chan struct{}),
+		offsetMap: make(map[uint64]int),
+		disk: make([]chunk,0),
+	}
 
 	// open up listener
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
