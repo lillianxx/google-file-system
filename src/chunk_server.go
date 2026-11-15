@@ -4,23 +4,38 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
+	"strconv"
 )
 
 type chunkServer struct {
 	conn net.Conn
+	ln   net.Listener // listen for client connection
+	done chan struct{} // exit goroutine
 }
 
-func newChunkServer(hostport string, port int) error {
-	cs := &chunkServer{}
+func newChunkServer(hostport string, port int) (*chunkServer, error) {
+	cs := &chunkServer{done: make(chan struct{})}
+
+	// open up listener
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return nil, errors.New("listen error?")
+	}
+
+	_, portstr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ = strconv.Atoi(portstr)
 
 	//connect to master
 	addr, err := net.ResolveTCPAddr("tcp", hostport)
 	if err != nil {
-		return errors.New("addr error?")
+		ln.Close()
+		return nil, errors.New("addr error?")
 	}
 	conn, err := net.DialTCP("tcp", nil, addr)
 	if err != nil {
-		return errors.New("dial error?")
+		ln.Close()
+		return nil, errors.New("dial error?")
 	}
 
 	//it needs its own tcp connection too for talking with clients
@@ -29,14 +44,50 @@ func newChunkServer(hostport string, port int) error {
 	s := fmt.Sprintf("chunkServer %d\n", port)
 	_, err = conn.Write([]byte(s))
 	if err != nil {
-		return errors.New("error")
+		ln.Close()
+		conn.Close()
+		return nil, errors.New("error")
 	}
 
 	cs.conn = conn
-	return nil
+	cs.ln = ln
+	go cs.heartbeat()
+	go cs.listen()
+	return cs, nil
+}
+
+func (cs *chunkServer) heartbeat() {
+	ticker := time.NewTicker(heartbeatInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-cs.done:
+			return
+		case <-ticker.C: 
+			if _, err := cs.conn.Write([]byte("heartbeat\n")); err != nil {
+					return
+			}
+		}
+	}
+}
+
+func (cs *chunkServer) listen() {
+	for {
+		conn, err := cs.ln.Accept()
+		if err != nil {
+			return
+		}
+		go cs.handleClient(conn)
+	}
+}
+
+func (cs *chunkServer) handleClient(conn net.Conn) {
+	conn.Close()
 }
 
 // To kill chunkserver?
-func stopChunkServer() error {
-	return errors.New("not yet implemented")
+func (cs *chunkServer) stop() {
+	close(cs.done)
+	cs.ln.Close()
+	cs.conn.Close()
 }
