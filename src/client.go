@@ -93,18 +93,24 @@ func (c *client) Delete(path string) error {
 	}
 
 	//Close this file if the client has it open?
+	delete(c.fileMap, path)
 	return nil
 }
 
 func (c *client) Open(path string) error {
 	//check if maximum open files already reached or this file is already open
-	if len(c.fileMap) == maxOpenFiles {
-		return errors.New("open failed")
-	}
 	_, ok := c.fileMap[path]
 	if ok {
 		return nil
 	}
+
+	if len(c.fileMap) == maxOpenFiles {
+		return errors.New("open failed")
+	}
+	// _, ok := c.fileMap[path]
+	// if ok {
+	// 	return nil
+	// }
 
 	s := fmt.Sprintf("Open %s\n", path)
 	_, err := c.conn.Write([]byte(s))
