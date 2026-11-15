@@ -73,7 +73,7 @@ func (m *master) handleconnection(conn net.Conn) {
 	reader := bufio.NewReader(conn)
 	msgBytes, err := reader.ReadBytes('\n')
 	if err != nil {
-		if err != io.EOF {               // EOF = 对方正常关闭连接，不用打印
+		if err != io.EOF {
 			fmt.Println("reader error:", err)
 		}
 		// fmt.Print("reader error?")
@@ -90,7 +90,10 @@ func (m *master) handleconnection(conn net.Conn) {
 		for {
 			msgBytes, err := reader.ReadBytes('\n')
 			if err != nil {
-				fmt.Print("reader error?")
+				if err != io.EOF {
+					fmt.Println("reader error:", err)
+				}
+				// fmt.Print("reader error?")
 				conn.Close()
 				return
 			}
