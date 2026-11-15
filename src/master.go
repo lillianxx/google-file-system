@@ -24,10 +24,15 @@ type master struct {
 	ln      net.Listener
 	fileMap map[string]*file //map[file name/path] --> file info
 	chunkServers map[string]*chunkServerMetadata //map["host:port"] --> chunkserver info
+	nextChunkHandle uint64
 }
 
 type file struct {
+	name string
+	size uint64
+	handleMap map[uint64]*[]string // map from each chunk identifier to 3 chunk servers
 }
+
 type chunkServerMetadata struct {
 	// port int
 	addr string //"host:port" that clients dial
@@ -39,6 +44,7 @@ func newMaster(port int) (*master, error) {
 	master := &master{}
 	master.fileMap = make(map[string]*file)
 	master.chunkServers = make(map[string]*chunkServerMetadata)
+	master.nextChunkHandle = 0
 
 	//start listening
 	var portstr = ":" + strconv.Itoa(port)
@@ -110,18 +116,14 @@ func (m *master) handleconnection(conn net.Conn) {
 
 			switch splitmsg[0] {
 			case "Create":
-				// _, ok := m.fileMap[splitmsg[1]]
-				// if ok {
-				// 	conn.Write([]byte("error\n"))
-				// } else {
-				// 	f := &file{}
-				// 	m.fileMap[splitmsg[1]] = f
-				// 	conn.Write([]byte("ok\n"))
-				// }
 				m.mu.Lock()
 				_, ok := m.fileMap[splitmsg[1]]
 				if !ok {
-					m.fileMap[splitmsg[1]] = &file{}
+					m.fileMap[splitmsg[1]] = &file{
+						name: splitmsg[1],
+						size: 0,
+						handleMap: make(map[uint64]*[]string),
+					}
 				}
 				m.mu.Unlock()
 				if ok {
@@ -161,32 +163,6 @@ func (m *master) handleconnection(conn net.Conn) {
 			}
 		}
 	case "chunkServer":
-		// //initialize stuff for this chunkserver
-		// chunkServer := &chunkServerMetadata{}
-		// port, err := strconv.Atoi(splitmsg[1])
-		// if err != nil {
-		// 	fmt.Print("read port error?")
-		// 	conn.Close()
-		// 	return
-		// }
-		// chunkServer.port = port
-
-		// //listen for whatever this chunkserver sends
-		// for {
-		// 	msgBytes, err := reader.ReadBytes('\n')
-		// 	if err != nil {
-		// 		//do stuff to delete this chunkserver's metadata
-
-		// 		fmt.Print("reader error?")
-		// 		conn.Close()
-		// 		return
-		// 	}
-
-		// 	//parse chunkserver message
-		// 	var msg = string(msgBytes)
-		// 	msg = strings.Trim(msg, "\n")
-
-		// }
 		
 		if len(splitmsg) < 2 {
 			conn.Close()
