@@ -29,6 +29,7 @@ type Message struct {
 	Length          int      // readrequestCS
 	Data            []byte   // length is equal to length field (readreplyCS)
 	ChunkLocations  []string // readreplyM
+	Err error // for create delete open hb replies
 }
 
 func NewClientJoin() *Message {
@@ -41,27 +42,31 @@ func NewCSJoin(addr string) *Message {
 	}
 }
 
-func NewCreate(name string) *Message {
+func NewCreate(name string, err error) *Message {
 	return &Message{
 		Name: name,
+		Err: err,
 	}
 }
 
-func NewDelete(name string) *Message {
+func NewDelete(name string, err error) *Message {
 	return &Message{
 		Name: name,
+		Err: err,
 	}
 }
 
-func NewOpen(name string) *Message {
+func NewOpen(name string, err error) *Message {
 	return &Message{
 		Name: name,
+		Err: err,
 	}
 }
 
-func NewHB(chunkHandleList []uint64) *Message {
+func NewHB(chunkHandleList []uint64, err error) *Message {
 	return &Message{
 		ChunkHandleList: chunkHandleList,
+		Err: err,
 	}
 }
 
@@ -78,10 +83,11 @@ func NewReadRequestM(name string, chunkIndex int) *Message {
 	}
 }
 
-func NewReadReplyM(chunkHandle uint64, chunkLocations []string) *Message {
+func NewReadReplyM(chunkHandle uint64, chunkLocations []string, err error) *Message {
 	return &Message{
 		ChunkHandle:    chunkHandle,
 		ChunkLocations: chunkLocations,
+		Err: err,
 	}
 }
 
@@ -93,8 +99,9 @@ func NewReadRequestCS(chunkHandle uint64, offset int, length int) *Message {
 	}
 }
 
-func NewReadReplyCS(data []byte) *Message {
+func NewReadReplyCS(data []byte, err error) *Message {
 	return &Message{
 		Data: data,
+		Err: err,
 	}
 }
