@@ -30,7 +30,14 @@ type master struct {
 type file struct {
 	name string
 	size uint64
-	handleMap map[uint64]*[]string // map from each chunk identifier to 3 chunk servers
+	chunkhandlelist []chunkhandleStruct // map from each chunk identifier to 3 chunk servers
+}
+
+type chunkhandleStruct struct{
+	chunkhandle uint64
+	cs1 string
+	cs2 string
+	cs3 string
 }
 
 type chunkServerMetadata struct {
@@ -122,7 +129,7 @@ func (m *master) handleconnection(conn net.Conn) {
 					m.fileMap[splitmsg[1]] = &file{
 						name: splitmsg[1],
 						size: 0,
-						handleMap: make(map[uint64]*[]string),
+						chunkhandlelist: make([]chunkhandleStruct, 0),
 					}
 				}
 				m.mu.Unlock()
