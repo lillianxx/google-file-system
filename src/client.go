@@ -125,53 +125,83 @@ func (c *client) Close(path string) error {
 }
 
 func (c *client) Read(path string, offset int, length int) ([]byte, error) {
+	// check whether file open?
+	if _, ok := c.fileMap[path]; !ok {
+		return nil, errors.New("read fail file not open")
+	}
+	
+	result := make([]byte, 0, length)
+	pos := offset
 	// send read request message to Mater
-	chunkIdx := offset / chunkSize
-	msgReadReq := NewReadRequestM(path, chunkIdx)
-	err1 := writeMsg(msgReadReq, c.conn)
-	if (err1 != nil){
-		return nil, errors.New("read fail at err1")
-	}
+	for len(result) < length{
+		chunkIdx := pos / chunkSize
+		chunkOffset := pos % chunkSize
 
-	// wait for the master to reply
-	msgReadReply, err2 := readMsg(c.reader)
-	if (err2 != nil || msgReadReply.Type != ReadReplyM || msgReadReply.Err != nil){
-		return nil, errors.New("read fail at err2")
-	}
-
-	chunkHandle := msgReadReply.ChunkHandle
-	locations := msgReadReply.ChunkLocations
-
-	// send read request to chunkserver choose the first chunk server in locations
-	msgReadReqCS := NewReadRequestCS(chunkHandle, offset, length)
-	for _, location := range locations {
-		// how am i going to get the address for chunkserver?
-		connCS, err3 := net.Dial("tcp", location)
-		if err3 != nil {
-			return nil, errors.New("read fail when connecting to CS err3")
+		remain := length - len(result)
+		if chunkOffset+remain > chunkSize {
+			remain = chunkSize - chunkOffset
 		}
 
-		// write msg to CS
-		err4 := writeMsg(msgReadReqCS, connCS)
-		if err4 != nil {
+		msgReadReq := NewReadRequestM(path, chunkIdx)
+		err1 := writeMsg(msgReadReq, c.conn)
+		if (err1 != nil){
+			return nil, errors.New("read fail at err1")
+		}
+
+		// wait for the master to reply
+		msgReadReply, err2 := readMsg(c.reader)
+		if (err2 != nil || msgReadReply.Type != ReadReplyM || msgReadReply.Err != nil){
+			return nil, errors.New("read fail at err2")
+		}
+
+		chunkHandle := msgReadReply.ChunkHandle
+		locations := msgReadReply.ChunkLocations
+
+		// send read request to chunkserver choose the first chunk server in locations
+		msgReadReqCS := NewReadRequestCS(chunkHandle, chunkOffset, remain)
+
+		finish := false
+		lastLen := 0
+		for _, location := range locations {
+			// how am i going to get the address for chunkserver?
+			connCS, err3 := net.Dial("tcp", location)
+			if err3 != nil {
+				// return nil, errors.New("read fail when connecting to CS err3")
+				continue
+			}
+
+			// write msg to CS
+			err4 := writeMsg(msgReadReqCS, connCS)
+			if err4 != nil {
+				connCS.Close()
+				errors.New("read fail when writing msg to CS err4")
+				continue
+			}
+
+			readerCS := bufio.NewReader(connCS)
+			// read msg from cs
+			m, err5 := readMsg(readerCS)
+			if err5 != nil || m.Err != nil{
+				connCS.Close()
+				errors.New("read fail when receiving from CS err5")
+				continue
+			}
 			connCS.Close()
-			errors.New("read fail when writing msg to CS err4")
-			continue
+			// return m.Data, nil // success
+			result = append(result, m.Data...)
+			pos += len(m.Data)
+			finish = true
+			lastLen = len(m.Data)
+			break
 		}
-
-		readerCS := bufio.NewReader(connCS)
-		// read msg from cs
-		m, err5 := readMsg(readerCS)
-		if err5 != nil {
-			connCS.Close()
-			errors.New("read fail when receiving from CS err5")
-			continue
+		if !finish {
+			return nil, errors.New("all three cs are down :(")
 		}
-		connCS.Close()
-		return m.Data, nil // success
+		if lastLen < remain {
+			break
+		}
 	}
-	// if successfully get data back from any of the three cs, should not reach here
-	return nil, errors.New("all three cs are down :(")
+	return result, nil
 }
 
 func (c *client) RecordAppend(path string, data []byte) error {
