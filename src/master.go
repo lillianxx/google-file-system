@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 	//"fmt"
+	"encoding/json"
 )
 
 const (
@@ -84,111 +85,104 @@ func (m *master) listen(ln net.Listener) {
 func (m *master) handleconnection(conn net.Conn) {
 	//create reader, parse first message and decides if it's a client or chunkserver
 	reader := bufio.NewReader(conn)
-	msgBytes, err := reader.ReadBytes('\n')
+	payload, err := reader.ReadBytes('\n')
 	if err != nil {
 		if err != io.EOF {
 			fmt.Println("reader error:", err)
 		}
-		// fmt.Print("reader error?")
 		conn.Close()
 		return
 	}
-	var msg = string(msgBytes)
-	msg = strings.Trim(msg, "\n")
-	splitmsg := strings.Split(msg, " ")
+	var msg Message
+	err3 := json.Unmarshal(payload, &msg)
+	if err3 != nil {
+		return
+	}
 
-	switch splitmsg[0] {
-	case "client":
+	switch msg.Type {
+	case ClientJoin:
 		//listen for client requests
 		for {
-			msgBytes, err := reader.ReadBytes('\n')
+			payload, err := reader.ReadBytes('\n')
 			if err != nil {
 				if err != io.EOF {
 					fmt.Println("reader error:", err)
 				}
-				// fmt.Print("reader error?")
 				conn.Close()
 				return
 			}
-
-			//parse client message
-			var msg = string(msgBytes)
-			msg = strings.Trim(msg, "\n")
-			splitmsg := strings.Split(msg, " ")
-
-			if len(splitmsg) < 2 {
-				conn.Write([]byte("error\n"))
-				continue
+			var msg Message
+			err3 := json.Unmarshal(payload, &msg)
+			if err3 != nil {
+				return
 			}
 
-			switch splitmsg[0] {
-			case "Create":
+			switch msg.Type {
+			case Create:
+				var returnMsg Message
 				m.mu.Lock()
-				_, ok := m.fileMap[splitmsg[1]]
+				_, ok := m.fileMap[msg.Name]
 				if !ok {
-					m.fileMap[splitmsg[1]] = &file{
-						name:            splitmsg[1],
+					m.fileMap[msg.Name] = &file{
+						name:            msg.Name,
 						size:            0,
 						chunkhandlelist: make([]chunkhandleStruct, 0),
 					}
+					returnMsg = *NewCreate(msg.Name, nil)
+				} else{
+					returnMsg = *NewCreate(msg.Name, errors.New("errr"))
 				}
 				m.mu.Unlock()
-				if ok {
-					conn.Write([]byte("error\n"))
-				} else {
-					conn.Write([]byte("ok\n"))
-				}
-			case "Delete":
+				m.writeMsg(returnMsg, conn)
+			case Delete:
+				var returnMsg Message
 				m.mu.Lock()
-				_, ok := m.fileMap[splitmsg[1]]
-				delete(m.fileMap, splitmsg[1])
+				_, ok := m.fileMap[msg.Name]
+				delete(m.fileMap, msg.Name)
 				m.mu.Unlock()
 				if ok {
-					//delete stored metadata
-					conn.Write([]byte("ok\n"))
+					returnMsg = *NewDelete(msg.Name, nil)
 				} else {
-					conn.Write([]byte("error\n"))
+					returnMsg = *NewDelete(msg.Name, errors.New("errr"))
 				}
-			case "Open":
+				m.writeMsg(returnMsg, conn)
+			case Open:
+				var returnMsg Message
 				m.mu.Lock()
-				_, ok := m.fileMap[splitmsg[1]]
+				_, ok := m.fileMap[msg.Name]
 				m.mu.Unlock()
 				if ok {
 					//what does client need?
-					conn.Write([]byte("ok\n"))
+					returnMsg = *NewOpen(msg.Name, nil)
 				} else {
-					conn.Write([]byte("error\n"))
+					returnMsg = *NewOpen(msg.Name, errors.New("errr"))
 				}
-			case "Read":
+				m.writeMsg(returnMsg, conn)
+			case ReadRequestM:
 				a := 1 //placeholder
 				a++
-			case "RecordAppend":
+			/*case "RecordAppend":
 				a := 1 //placeholder
-				a++
+				a++*/
 			default:
 				conn.Write([]byte("error\n"))
 			}
 		}
-	case "chunkServer":
-
-		if len(splitmsg) < 2 {
-			conn.Close()
-			return
-		}
+	case CSJoin:
 		//client needs host too, not just port: take host from this connection
 		host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
 		if err != nil {
 			conn.Close()
 			return
 		}
-		addr := net.JoinHostPort(host, splitmsg[1])
+		addr := net.JoinHostPort(host, strconv.Itoa(msg.Port))
 		m.mu.Lock()
 		m.chunkServers[addr] = &chunkServerMetadata{addr: addr}
 		m.mu.Unlock()
 
 		for {
 			conn.SetReadDeadline(time.Now().Add(heartbeatTimeout))
-			msgBytes, err := reader.ReadBytes('\n')
+			payload, err := reader.ReadBytes('\n')
 			if err != nil {
 				//timeout or connection closed: treat this chunkserver as crashed
 				m.mu.Lock()
@@ -197,11 +191,28 @@ func (m *master) handleconnection(conn net.Conn) {
 				conn.Close()
 				return
 			}
-			msg := strings.Trim(string(msgBytes), "\n")
+			var msg Message
+			err3 := json.Unmarshal(payload, &msg)
+			if err3 != nil {
+				return
+			}
 			_ = msg //only "heartbeat" for now
 		}
 	default:
 		conn.Close() //not chunkserver or client (improper req msg?)
 		return
 	}
+}
+
+func (m *master) writeMsg(msg Message, conn net.Conn){
+	msgByte, err4 := json.Marshal(msg)
+	if err4 != nil {
+		return
+	}
+	msgByte = append(msgByte, '\n')
+	_, err5 := conn.Write(msgByte)
+	if err5 != nil {
+		return
+	}
+	return
 }

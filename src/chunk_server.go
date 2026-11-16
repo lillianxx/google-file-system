@@ -6,6 +6,7 @@ import (
 	"net"
 	"strconv"
 	"time"
+	"encoding/json"
 )
 
 const (
@@ -56,12 +57,15 @@ func newChunkServer(hostport string, port int) (*chunkServer, error) {
 	//it needs its own tcp connection too for talking with clients
 	// - sends it to master, master sends this chunkserver's port to client
 	// - use the second input (port) for it
-	s := fmt.Sprintf("chunkServer %d\n", port)
-	_, err = conn.Write([]byte(s))
-	if err != nil {
-		ln.Close()
-		conn.Close()
-		return nil, errors.New("error")
+	msg := NewCSJoin(port)
+	msgByte, err4 := json.Marshal(msg)
+	if err4 != nil {
+		return nil, err4
+	}
+	msgByte = append(msgByte, '\n')
+	_, err5 := conn.Write(msgByte)
+	if err5 != nil {
+		return nil, err5
 	}
 
 	cs.conn = conn
@@ -79,7 +83,14 @@ func (cs *chunkServer) heartbeat() {
 		case <-cs.done:
 			return
 		case <-ticker.C:
-			if _, err := cs.conn.Write([]byte("heartbeat\n")); err != nil {
+			msg := NewHB(nil, nil) //change to chunkhandlelist it's not nil also the returns may be wrong also need to listen for master heartbeats somewhere
+			msgByte, err4 := json.Marshal(msg)
+			if err4 != nil {
+				return
+			}
+			msgByte = append(msgByte, '\n')
+			_, err5 := cs.conn.Write(msgByte)
+			if err5 != nil {
 				return
 			}
 		}

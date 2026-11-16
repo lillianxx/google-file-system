@@ -53,7 +53,7 @@ func (c *client) StopClient(hostport string, initialSeqNum int) (Client, error) 
 }
 
 func (c *client) Create(path string) error {
-	msg := NewCreate(path)
+	msg := NewCreate(path, nil)
 	err5 := c.writeMsg(msg)
 	if err5 != nil {
 		return errors.New("create failed")
@@ -61,7 +61,7 @@ func (c *client) Create(path string) error {
 
 	//check master response
 	m, err3 := c.readMsg()
-	if err3 != nil || m.Type != Create{
+	if err3 != nil || m.Type != Create || m.Err != nil{
 		return errors.New("create failed")
 	}
 
@@ -71,7 +71,7 @@ func (c *client) Create(path string) error {
 }
 
 func (c *client) Delete(path string) error {
-	msg := NewDelete(path)
+	msg := NewDelete(path, nil)
 	err5 := c.writeMsg(msg)
 	if err5 != nil {
 		return errors.New("delete failed")
@@ -79,7 +79,7 @@ func (c *client) Delete(path string) error {
 
 	//check master response
 	m, err3 := c.readMsg()
-	if err3 != nil || m.Type != Delete{
+	if err3 != nil || m.Type != Delete || m.Err != nil{
 		return errors.New("delete failed")
 	}
 
@@ -99,7 +99,7 @@ func (c *client) Open(path string) error {
 		return errors.New("open failed")
 	}
 
-	msg := NewOpen(path)
+	msg := NewOpen(path, nil)
 	err5 := c.writeMsg(msg)
 	if err5 != nil {
 		return errors.New("Open failed")
@@ -107,7 +107,7 @@ func (c *client) Open(path string) error {
 
 	//check master response
 	m, err3 := c.readMsg()
-	if err3 != nil || m.Type != Open{
+	if err3 != nil || m.Type != Open || m.Err != nil{
 		return errors.New("Open failed")
 	}
 

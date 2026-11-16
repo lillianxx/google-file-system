@@ -20,7 +20,7 @@ const (
 
 type Message struct {
 	Type            MsgType
-	Addr            string   // cs join
+	Port            int   	// cs join
 	Name            string   // create delete open readrequestm
 	ChunkHandleList []uint64 // hb
 	ChunkIndex      int      // readrequestM
@@ -36,9 +36,9 @@ func NewClientJoin() *Message {
 	return &Message{}
 }
 
-func NewCSJoin(addr string) *Message {
+func NewCSJoin(port int) *Message {
 	return &Message{
-		Addr: addr,
+		Port: port,
 	}
 }
 
