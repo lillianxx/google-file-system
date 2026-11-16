@@ -4,40 +4,40 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"io"
 	//"fmt"
 )
 
 const (
 	heartbeatInterval = 100 * time.Millisecond
-	heartbeatTimeout  = 5 * heartbeatInterval 
+	heartbeatTimeout  = 5 * heartbeatInterval
 	// assume chunk server crash if no heartbeat for this long
 )
 
 type master struct {
-	mu sync.Mutex
-	ln      net.Listener
-	fileMap map[string]*file //map[file name/path] --> file info
-	chunkServers map[string]*chunkServerMetadata //map["host:port"] --> chunkserver info
+	mu              sync.Mutex
+	ln              net.Listener
+	fileMap         map[string]*file                //map[file name/path] --> file info
+	chunkServers    map[string]*chunkServerMetadata //map["host:port"] --> chunkserver info
 	nextChunkHandle uint64
 }
 
 type file struct {
-	name string
-	size uint64
+	name            string
+	size            uint64
 	chunkhandlelist []chunkhandleStruct // map from each chunk identifier to 3 chunk servers
 }
 
-type chunkhandleStruct struct{
+type chunkhandleStruct struct {
 	chunkhandle uint64
-	cs1 string
-	cs2 string
-	cs3 string
+	cs1         string
+	cs2         string
+	cs3         string
 }
 
 type chunkServerMetadata struct {
@@ -116,7 +116,7 @@ func (m *master) handleconnection(conn net.Conn) {
 			msg = strings.Trim(msg, "\n")
 			splitmsg := strings.Split(msg, " ")
 
-			if len(splitmsg) < 2{
+			if len(splitmsg) < 2 {
 				conn.Write([]byte("error\n"))
 				continue
 			}
@@ -127,8 +127,8 @@ func (m *master) handleconnection(conn net.Conn) {
 				_, ok := m.fileMap[splitmsg[1]]
 				if !ok {
 					m.fileMap[splitmsg[1]] = &file{
-						name: splitmsg[1],
-						size: 0,
+						name:            splitmsg[1],
+						size:            0,
 						chunkhandlelist: make([]chunkhandleStruct, 0),
 					}
 				}
@@ -165,12 +165,12 @@ func (m *master) handleconnection(conn net.Conn) {
 			case "RecordAppend":
 				a := 1 //placeholder
 				a++
-			default: 
+			default:
 				conn.Write([]byte("error\n"))
 			}
 		}
 	case "chunkServer":
-		
+
 		if len(splitmsg) < 2 {
 			conn.Close()
 			return

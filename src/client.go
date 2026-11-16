@@ -8,6 +8,7 @@ import (
 	"strings"
 	//"strconv"
 	//"fmt"
+	"encoding/json"
 )
 
 const (
@@ -38,10 +39,19 @@ func NewClient(hostport string) (Client, error) {
 	client.reader = reader
 
 	//send "client" to master
-	_, err = conn.Write([]byte("client\n"))
-	if err != nil {
+	msg := NewClientJoin()
+	msgByte, err4 := json.Marshal(msg)
+	if err4 != nil {
+		return nil, err4
+	}
+	_, err5 := conn.Write(msgByte)
+	if err5 != nil {
 		return nil, errors.New("error")
 	}
+	/*_, err = conn.Write([]byte("client\n"))
+	  if err != nil {
+	      return nil, errors.New("error")
+	  }*/
 	return client, nil
 }
 
@@ -50,24 +60,45 @@ func (c *client) StopClient(hostport string, initialSeqNum int) (Client, error) 
 	return nil, errors.New("not yet implemented")
 }
 
-// assumes no spaces in path argument - may not need this restriction
 func (c *client) Create(path string) error {
-	s := fmt.Sprintf("Create %s\n", path)
-	_, err := c.conn.Write([]byte(s))
-	if err != nil {
+	msg := NewCreate(path)
+	msgByte, err4 := json.Marshal(msg)
+	if err4 != nil {
 		return errors.New("create failed")
 	}
+	msgByte = append(msgByte, '\n')
+	_, err5 := c.conn.Write(msgByte)
+	if err5 != nil {
+		return errors.New("create failed")
+	}
+	/*s := fmt.Sprintf("Create %s\n", path)
+	  _, err := c.conn.Write([]byte(s))
+	  if err != nil {
+	      return errors.New("create failed")
+	  }*/
 
 	//check master response
-	msgBytes, err := c.reader.ReadBytes('\n')
+	payload, err := c.reader.ReadBytes('\n')
 	if err != nil {
+		return err
+	}
+	var m Message
+	err3 := json.Unmarshal(payload, &m)
+	if err3 != nil {
+		return err3
+	}
+	if m.Type != Create {
 		return errors.New("create failed")
 	}
-	var msg = string(msgBytes)
-	msg = strings.Trim(msg, "\n")
-	if msg == "error" {
-		return errors.New("create failed")
-	}
+	/*msgBytes, err := c.reader.ReadBytes('\n')
+	  if err != nil {
+	      return errors.New("create failed")
+	  }
+	  var msg = string(msgBytes)
+	  msg = strings.Trim(msg, "\n")
+	  if msg == "error" {
+	      return errors.New("create failed")
+	  }*/
 
 	//if we call Create and it succeeds, do we assume the file is automatically open or no?
 	//im gonna assume no for now - it makes the logic for the open file limit a bit more annoying
@@ -75,22 +106,44 @@ func (c *client) Create(path string) error {
 }
 
 func (c *client) Delete(path string) error {
-	s := fmt.Sprintf("Delete %s\n", path)
-	_, err := c.conn.Write([]byte(s))
-	if err != nil {
+	msg := NewDelete(path)
+	msgByte, err4 := json.Marshal(msg)
+	if err4 != nil {
 		return errors.New("delete failed")
 	}
+	msgByte = append(msgByte, '\n')
+	_, err5 := c.conn.Write(msgByte)
+	if err5 != nil {
+		return errors.New("delete failed")
+	}
+	/*s := fmt.Sprintf("Delete %s\n", path)
+	  _, err := c.conn.Write([]byte(s))
+	  if err != nil {
+	      return errors.New("delete failed")
+	  }*/
 
 	//check master response
-	msgBytes, err := c.reader.ReadBytes('\n')
+	payload, err := c.reader.ReadBytes('\n')
 	if err != nil {
-		return errors.New("delete failed")
+		return err
 	}
-	var msg = string(msgBytes)
-	msg = strings.Trim(msg, "\n")
-	if msg == "error" {
-		return errors.New("delete failed")
+	var m Message
+	err3 := json.Unmarshal(payload, &m)
+	if err3 != nil {
+		return err3
 	}
+	if m.Type != Delete {
+		return errors.New("create failed")
+	}
+	/*msgBytes, err := c.reader.ReadBytes('\n')
+	  if err != nil {
+	      return errors.New("delete failed")
+	  }
+	  var msg = string(msgBytes)
+	  msg = strings.Trim(msg, "\n")
+	  if msg == "error" {
+	      return errors.New("delete failed")
+	  }*/
 
 	//Close this file if the client has it open?
 	delete(c.fileMap, path)
@@ -107,27 +160,45 @@ func (c *client) Open(path string) error {
 	if len(c.fileMap) == maxOpenFiles {
 		return errors.New("open failed")
 	}
-	// _, ok := c.fileMap[path]
-	// if ok {
-	// 	return nil
-	// }
 
-	s := fmt.Sprintf("Open %s\n", path)
-	_, err := c.conn.Write([]byte(s))
-	if err != nil {
-		return errors.New("open failed")
+	msg := NewOpen(path)
+	msgByte, err4 := json.Marshal(msg)
+	if err4 != nil {
+		return errors.New("Open failed")
 	}
+	msgByte = append(msgByte, '\n')
+	_, err5 := c.conn.Write(msgByte)
+	if err5 != nil {
+		return errors.New("Open failed")
+	}
+	/*s := fmt.Sprintf("Open %s\n", path)
+	  _, err := c.conn.Write([]byte(s))
+	  if err != nil {
+	      return errors.New("open failed")
+	  }*/
 
 	//check master response
-	msgBytes, err := c.reader.ReadBytes('\n')
+	payload, err := c.reader.ReadBytes('\n')
 	if err != nil {
-		return errors.New("open failed")
+		return err
 	}
-	var msg = string(msgBytes)
-	msg = strings.Trim(msg, "\n")
-	if msg == "error" {
-		return errors.New("open failed")
+	var m Message
+	err3 := json.Unmarshal(payload, &m)
+	if err3 != nil {
+		return err3
 	}
+	if m.Type != Open {
+		return errors.New("Open failed")
+	}
+	/*msgBytes, err := c.reader.ReadBytes('\n')
+	  if err != nil {
+	      return errors.New("open failed")
+	  }
+	  var msg = string(msgBytes)
+	  msg = strings.Trim(msg, "\n")
+	  if msg == "error" {
+	      return errors.New("open failed")
+	  }*/
 
 	c.fileMap[path] = 12345 //placeholder int
 	return nil

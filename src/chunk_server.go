@@ -4,21 +4,21 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"time"
 	"strconv"
+	"time"
 )
 
-const(
+const (
 	length = 10000
 )
 
 type chunkServer struct {
 	conn net.Conn
-	ln   net.Listener // listen for client connection
+	ln   net.Listener  // listen for client connection
 	done chan struct{} // exit goroutine
 
 	offsetMap map[uint64]int // mapping chunkhandle to diskoffset
-	disk []chunk // slice of chunk 
+	disk      []chunk        // slice of chunk
 }
 
 type chunk struct {
@@ -27,9 +27,9 @@ type chunk struct {
 
 func newChunkServer(hostport string, port int) (*chunkServer, error) {
 	cs := &chunkServer{
-		done: make(chan struct{}),
+		done:      make(chan struct{}),
 		offsetMap: make(map[uint64]int),
-		disk: make([]chunk,0),
+		disk:      make([]chunk, 0),
 	}
 
 	// open up listener
@@ -78,9 +78,9 @@ func (cs *chunkServer) heartbeat() {
 		select {
 		case <-cs.done:
 			return
-		case <-ticker.C: 
+		case <-ticker.C:
 			if _, err := cs.conn.Write([]byte("heartbeat\n")); err != nil {
-					return
+				return
 			}
 		}
 	}
