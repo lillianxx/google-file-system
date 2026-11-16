@@ -1,6 +1,10 @@
 package main
 
-// import "fmt"
+import(
+	"encoding/json"
+	"bufio"
+	"net"
+)
 
 type MsgType int
 
@@ -104,4 +108,30 @@ func NewReadReplyCS(data []byte, err error) *Message {
 		Data: data,
 		Err: err,
 	}
+}
+
+func writeMsg(msg *Message, conn net.Conn) error{
+	msgByte, err4 := json.Marshal(msg)
+	if err4 != nil {
+		return err4
+	}
+	msgByte = append(msgByte, '\n')
+	_, err5 := conn.Write(msgByte)
+	if err5 != nil {
+		return err5
+	}
+	return nil
+}
+
+func readMsg(reader *bufio.Reader) (*Message, error) {
+	payload, err := reader.ReadBytes('\n')
+	if err != nil {
+		return nil, err
+	}
+	var m Message
+	err3 := json.Unmarshal(payload, &m)
+	if err3 != nil {
+		return nil, err3
+	}
+	return &m, nil
 }

@@ -15,7 +15,7 @@ type Client interface {
 	Close(path string) error
 
 	//read the file.
-	Read(path string, offset int, length int) error
+	Read(path string, offset int, length int) ([]byte, error)
 
 	//append content to the file
 	RecordAppend(path string, data []byte) error

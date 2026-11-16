@@ -8,7 +8,7 @@ import (
 	//"strings"
 	//"strconv"
 	//"fmt"
-	"encoding/json"
+	// "encoding/json"
 )
 
 const (
@@ -16,7 +16,7 @@ const (
 )
 
 type client struct {
-	conn    net.Conn
+	conn    net.Conn // the conn and reader are designated to tcp connection to master
 	reader  *bufio.Reader
 	fileMap map[string]int //map[file name/path] --> ????? int is a placeholder
 }
@@ -40,7 +40,7 @@ func NewClient(hostport string) (Client, error) {
 
 	//send "client" to master
 	msg := NewClientJoin()
-	err5 := client.writeMsg(msg)
+	err5 := writeMsg(msg, client.conn)
 	if err5 != nil {
 		return nil, errors.New("error")
 	}
@@ -54,13 +54,13 @@ func (c *client) StopClient(hostport string, initialSeqNum int) (Client, error) 
 
 func (c *client) Create(path string) error {
 	msg := NewCreate(path, nil)
-	err5 := c.writeMsg(msg)
+	err5 := writeMsg(msg, c.conn)
 	if err5 != nil {
 		return errors.New("create failed")
 	}
 
 	//check master response
-	m, err3 := c.readMsg()
+	m, err3 := readMsg(c.reader)
 	if err3 != nil || m.Type != Create || m.Err != nil{
 		return errors.New("create failed")
 	}
@@ -72,13 +72,13 @@ func (c *client) Create(path string) error {
 
 func (c *client) Delete(path string) error {
 	msg := NewDelete(path, nil)
-	err5 := c.writeMsg(msg)
+	err5 := writeMsg(msg, c.conn)
 	if err5 != nil {
 		return errors.New("delete failed")
 	}
 
 	//check master response
-	m, err3 := c.readMsg()
+	m, err3 := readMsg(c.reader)
 	if err3 != nil || m.Type != Delete || m.Err != nil{
 		return errors.New("delete failed")
 	}
@@ -100,13 +100,13 @@ func (c *client) Open(path string) error {
 	}
 
 	msg := NewOpen(path, nil)
-	err5 := c.writeMsg(msg)
+	err5 := writeMsg(msg, c.conn)
 	if err5 != nil {
 		return errors.New("Open failed")
 	}
 
 	//check master response
-	m, err3 := c.readMsg()
+	m, err3 := readMsg(c.reader)
 	if err3 != nil || m.Type != Open || m.Err != nil{
 		return errors.New("Open failed")
 	}
@@ -124,36 +124,82 @@ func (c *client) Close(path string) error {
 	return nil
 }
 
-func (c *client) Read(path string, offset int, length int) error {
-	return errors.New("not yet implemented")
+func (c *client) Read(path string, offset int, length int) ([]byte, error) {
+	// send read request message to Mater
+	chunkIdx := offset / chunkSize
+	msgReadReq := NewReadRequestM(path, chunkIdx)
+	err1 := writeMsg(msgReadReq, c.conn)
+	if (err1 != nil){
+		return nil, errors.New("read fail at err1")
+	}
+
+	// wait for the master to reply
+	msgReadReply, err2 := readMsg(c.reader)
+	if (err2 != nil || msgReadReply.Type != ReadReplyM || msgReadReply.Err != nil){
+		return nil, errors.New("read fail at err2")
+	}
+
+	chunkHandle := msgReadReply.ChunkHandle
+	locations := msgReadReply.ChunkLocations
+
+	// send read request to chunkserver choose the first chunk server in locations
+	msgReadReqCS := NewReadRequestCS(chunkHandle, offset, length)
+	for _, location := range locations {
+		// how am i going to get the address for chunkserver?
+		connCS, err3 := net.Dial("tcp", location)
+		if err3 != nil {
+			return nil, errors.New("read fail when connecting to CS err3")
+		}
+
+		// write msg to CS
+		err4 := writeMsg(msgReadReqCS, connCS)
+		if err4 != nil {
+			connCS.Close()
+			errors.New("read fail when writing msg to CS err4")
+			continue
+		}
+
+		readerCS := bufio.NewReader(connCS)
+		// read msg from cs
+		m, err5 := readMsg(readerCS)
+		if err5 != nil {
+			connCS.Close()
+			errors.New("read fail when receiving from CS err5")
+			continue
+		}
+		connCS.Close()
+		return m.Data, nil // success
+	}
+	// if successfully get data back from any of the three cs, should not reach here
+	return nil, errors.New("all three cs are down :(")
 }
 
 func (c *client) RecordAppend(path string, data []byte) error {
 	return errors.New("not yet implemented")
 }
 
-func (c *client) writeMsg(msg *Message) error{
-	msgByte, err4 := json.Marshal(msg)
-	if err4 != nil {
-		return err4
-	}
-	msgByte = append(msgByte, '\n')
-	_, err5 := c.conn.Write(msgByte)
-	if err5 != nil {
-		return err5
-	}
-	return nil
-}
+// func (c *client) writeMsg(msg *Message, conn net.Conn) error{
+// 	msgByte, err4 := json.Marshal(msg)
+// 	if err4 != nil {
+// 		return err4
+// 	}
+// 	msgByte = append(msgByte, '\n')
+// 	_, err5 := conn.Write(msgByte)
+// 	if err5 != nil {
+// 		return err5
+// 	}
+// 	return nil
+// }
 
-func (c *client) readMsg() (*Message, error) {
-	payload, err := c.reader.ReadBytes('\n')
-	if err != nil {
-		return nil, err
-	}
-	var m Message
-	err3 := json.Unmarshal(payload, &m)
-	if err3 != nil {
-		return nil, err3
-	}
-	return &m, nil
-}
+// func (c *client) readMsg(reader *bufio.Reader) (*Message, error) {
+// 	payload, err := reader.ReadBytes('\n')
+// 	if err != nil {
+// 		return nil, err
+// 	}
+// 	var m Message
+// 	err3 := json.Unmarshal(payload, &m)
+// 	if err3 != nil {
+// 		return nil, err3
+// 	}
+// 	return &m, nil
+// }
