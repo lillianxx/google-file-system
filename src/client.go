@@ -53,7 +53,7 @@ func (c *client) StopClient(hostport string, initialSeqNum int) (Client, error) 
 }
 
 func (c *client) Create(path string) error {
-	msg := NewCreate(path, nil)
+	msg := NewCreate(path, "")
 	err5 := writeMsg(msg, c.conn)
 	if err5 != nil {
 		return errors.New("create failed")
@@ -61,7 +61,7 @@ func (c *client) Create(path string) error {
 
 	//check master response
 	m, err3 := readMsg(c.reader)
-	if err3 != nil || m.Type != Create || m.Err != nil{
+	if err3 != nil || m.Type != Create || m.Err != "" {
 		return errors.New("create failed")
 	}
 
@@ -71,7 +71,7 @@ func (c *client) Create(path string) error {
 }
 
 func (c *client) Delete(path string) error {
-	msg := NewDelete(path, nil)
+	msg := NewDelete(path, "")
 	err5 := writeMsg(msg, c.conn)
 	if err5 != nil {
 		return errors.New("delete failed")
@@ -79,7 +79,7 @@ func (c *client) Delete(path string) error {
 
 	//check master response
 	m, err3 := readMsg(c.reader)
-	if err3 != nil || m.Type != Delete || m.Err != nil{
+	if err3 != nil || m.Type != Delete || m.Err != "" {
 		return errors.New("delete failed")
 	}
 
@@ -99,7 +99,7 @@ func (c *client) Open(path string) error {
 		return errors.New("open failed")
 	}
 
-	msg := NewOpen(path, nil)
+	msg := NewOpen(path, "")
 	err5 := writeMsg(msg, c.conn)
 	if err5 != nil {
 		return errors.New("Open failed")
@@ -107,7 +107,7 @@ func (c *client) Open(path string) error {
 
 	//check master response
 	m, err3 := readMsg(c.reader)
-	if err3 != nil || m.Type != Open || m.Err != nil{
+	if err3 != nil || m.Type != Open || m.Err != "" {
 		return errors.New("Open failed")
 	}
 
@@ -129,11 +129,11 @@ func (c *client) Read(path string, offset int, length int) ([]byte, error) {
 	if _, ok := c.fileMap[path]; !ok {
 		return nil, errors.New("read fail file not open")
 	}
-	
+
 	result := make([]byte, 0, length)
 	pos := offset
 	// send read request message to Mater
-	for len(result) < length{
+	for len(result) < length {
 		chunkIdx := pos / chunkSize
 		chunkOffset := pos % chunkSize
 
@@ -144,16 +144,21 @@ func (c *client) Read(path string, offset int, length int) ([]byte, error) {
 
 		msgReadReq := NewReadRequestM(path, chunkIdx)
 		err1 := writeMsg(msgReadReq, c.conn)
-		if (err1 != nil){
+		if err1 != nil {
 			return nil, errors.New("read fail at err1")
 		}
 
 		// wait for the master to reply
 		msgReadReply, err2 := readMsg(c.reader)
-		if (err2 != nil || msgReadReply.Type != ReadReplyM || msgReadReply.Err != nil){
+		if err2 != nil || msgReadReply.Type != ReadReplyM {
 			return nil, errors.New("read fail at err2")
 		}
-
+		if msgReadReply.Err == IndexOutOfRange {
+			break
+		}
+		if msgReadReply.Err != "" {
+			return nil, errors.New("read fail, " + msgReadReply.Err)
+		}
 		chunkHandle := msgReadReply.ChunkHandle
 		locations := msgReadReply.ChunkLocations
 
@@ -174,16 +179,14 @@ func (c *client) Read(path string, offset int, length int) ([]byte, error) {
 			err4 := writeMsg(msgReadReqCS, connCS)
 			if err4 != nil {
 				connCS.Close()
-				errors.New("read fail when writing msg to CS err4")
 				continue
 			}
 
 			readerCS := bufio.NewReader(connCS)
 			// read msg from cs
 			m, err5 := readMsg(readerCS)
-			if err5 != nil || m.Err != nil{
+			if err5 != nil || m.Err != "" {
 				connCS.Close()
-				errors.New("read fail when receiving from CS err5")
 				continue
 			}
 			connCS.Close()

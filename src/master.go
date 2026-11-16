@@ -7,7 +7,7 @@ import (
 	"io"
 	"net"
 	"strconv"
-	"strings"
+	// "strings"
 	"sync"
 	"time"
 	//"fmt"
@@ -129,9 +129,9 @@ func (m *master) handleconnection(conn net.Conn) {
 						size:            0,
 						chunkhandlelist: make([]chunkhandleStruct, 0),
 					}
-					returnMsg = *NewCreate(msg.Name, nil)
-				} else{
-					returnMsg = *NewCreate(msg.Name, errors.New("errr"))
+					returnMsg = *NewCreate(msg.Name, "")
+				} else {
+					returnMsg = *NewCreate(msg.Name, FileNotFound)
 				}
 				m.mu.Unlock()
 				m.writeMsg(returnMsg, conn)
@@ -142,9 +142,9 @@ func (m *master) handleconnection(conn net.Conn) {
 				delete(m.fileMap, msg.Name)
 				m.mu.Unlock()
 				if ok {
-					returnMsg = *NewDelete(msg.Name, nil)
+					returnMsg = *NewDelete(msg.Name, "")
 				} else {
-					returnMsg = *NewDelete(msg.Name, errors.New("errr"))
+					returnMsg = *NewDelete(msg.Name, FileNotFound)
 				}
 				m.writeMsg(returnMsg, conn)
 			case Open:
@@ -154,9 +154,9 @@ func (m *master) handleconnection(conn net.Conn) {
 				m.mu.Unlock()
 				if ok {
 					//what does client need?
-					returnMsg = *NewOpen(msg.Name, nil)
+					returnMsg = *NewOpen(msg.Name, "")
 				} else {
-					returnMsg = *NewOpen(msg.Name, errors.New("errr"))
+					returnMsg = *NewOpen(msg.Name, FileNotFound)
 				}
 				m.writeMsg(returnMsg, conn)
 			case ReadRequestM:
@@ -167,13 +167,13 @@ func (m *master) handleconnection(conn net.Conn) {
 				file, ok := m.fileMap[fileName]
 				if !ok {
 					m.mu.Unlock()
-					writeMsg(NewReadReplyM(0, nil, errors.New("file not found")), conn)
+					writeMsg(NewReadReplyM(0, nil, FileNotFound), conn)
 					continue
 				}
 
 				if chunkIdx < 0 || chunkIdx >= len(file.chunkhandlelist) {
 					m.mu.Unlock()
-					writeMsg(NewReadReplyM(0, nil, errors.New("index out of range")), conn)
+					writeMsg(NewReadReplyM(0, nil, IndexOutOfRange), conn)
 					continue
 				}
 				chunkhandle := file.chunkhandlelist[chunkIdx].chunkhandle
@@ -191,17 +191,17 @@ func (m *master) handleconnection(conn net.Conn) {
 				}
 				m.mu.Unlock()
 
-				replyMsg := NewReadReplyM(chunkhandle, locations, nil)
+				replyMsg := NewReadReplyM(chunkhandle, locations, "")
 				err5 := writeMsg(replyMsg, conn)
 				if err5 != nil {
 					conn.Close()
 					return // need error handling here
 				}
 			/*case "RecordAppend":
-				a := 1 //placeholder
-				a++*/
+			a := 1 //placeholder
+			a++*/
 			default:
-				conn.Write([]byte("error\n"))
+				writeMsg(&Message{Type: msg.Type, Err: "unknown request"}, conn)
 			}
 		}
 	case CSJoin:
@@ -240,7 +240,7 @@ func (m *master) handleconnection(conn net.Conn) {
 	}
 }
 
-func (m *master) writeMsg(msg Message, conn net.Conn){
+func (m *master) writeMsg(msg Message, conn net.Conn) {
 	msgByte, err4 := json.Marshal(msg)
 	if err4 != nil {
 		return

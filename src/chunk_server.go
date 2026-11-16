@@ -1,14 +1,14 @@
 package main
 
 import (
+	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"strconv"
-	"time"
-	"encoding/json"
-	"bufio"
 	"sync"
+	"time"
 )
 
 const (
@@ -16,7 +16,7 @@ const (
 )
 
 type chunkServer struct {
-	mu sync.Mutex
+	mu   sync.Mutex
 	conn net.Conn
 	ln   net.Listener  // listen for client connection
 	done chan struct{} // exit goroutine
@@ -27,7 +27,7 @@ type chunkServer struct {
 
 type chunk struct {
 	content [chunkSize]byte // each chunk contains an fixed size of bytes
-	size int // keep track of the size of the chunk, how many byte did it write
+	size    int             // keep track of the size of the chunk, how many byte did it write
 }
 
 func newChunkServer(hostport string, port int) (*chunkServer, error) {
@@ -87,7 +87,7 @@ func (cs *chunkServer) heartbeat() {
 		case <-cs.done:
 			return
 		case <-ticker.C:
-			msg := NewHB(nil, nil) //change to chunkhandlelist it's not nil also the returns may be wrong also need to listen for master heartbeats somewhere
+			msg := NewHB(nil, "") //change to chunkhandlelist it's not nil also the returns may be wrong also need to listen for master heartbeats somewhere
 			msgByte, err4 := json.Marshal(msg)
 			if err4 != nil {
 				return
@@ -124,7 +124,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 	readlen := msg.Length
 	// need to get chunk using chunkhandle somehow
 	cs.mu.Lock()
-	diskOffset, ok:= cs.offsetMap[chunkHandle]
+	diskOffset, ok := cs.offsetMap[chunkHandle]
 	if !ok {
 		cs.mu.Unlock()
 		conn.Close()
@@ -135,19 +135,19 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 	cs.mu.Unlock()
 
 	var end int
-	if chunkOffset+readlen > content.size{
+	if chunkOffset+readlen > content.size {
 		end = content.size
 	} else {
-		end = chunkOffset+readlen
+		end = chunkOffset + readlen
 	}
 
 	var data []byte
-	if chunkOffset >= 0 && chunkOffset < end{
+	if chunkOffset >= 0 && chunkOffset < end {
 		data = content.content[chunkOffset:end]
 	}
 
 	// send data back to client
-	replyMsg := NewReadReplyCS(data, nil)
+	replyMsg := NewReadReplyCS(data, "")
 	err2 := writeMsg(replyMsg, conn)
 	if err2 != nil {
 		conn.Close()

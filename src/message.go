@@ -1,8 +1,8 @@
 package main
 
-import(
-	"encoding/json"
+import (
 	"bufio"
+	"encoding/json"
 	"net"
 )
 
@@ -22,9 +22,14 @@ const (
 	ReadReplyCS
 )
 
+const (
+	IndexOutOfRange = "index out of range"
+	FileNotFound    = "file not found"
+)
+
 type Message struct {
 	Type            MsgType
-	Port            int   	// cs join
+	Port            int      // cs join
 	Name            string   // create delete open readrequestm
 	ChunkHandleList []uint64 // hb
 	ChunkIndex      int      // readrequestM
@@ -33,84 +38,96 @@ type Message struct {
 	Length          int      // readrequestCS
 	Data            []byte   // length is equal to length field (readreplyCS)
 	ChunkLocations  []string // readreplyM
-	Err error // for create delete open hb replies
+	Err             string   // for create delete open hb replies
 }
 
 func NewClientJoin() *Message {
-	return &Message{}
+	return &Message{
+		Type: ClientJoin,
+	}
 }
 
 func NewCSJoin(port int) *Message {
 	return &Message{
+		Type: CSJoin,
 		Port: port,
 	}
 }
 
-func NewCreate(name string, err error) *Message {
+func NewCreate(name string, err string) *Message {
 	return &Message{
+		Type: Create,
 		Name: name,
-		Err: err,
+		Err:  err,
 	}
 }
 
-func NewDelete(name string, err error) *Message {
+func NewDelete(name string, err string) *Message {
 	return &Message{
+		Type: Delete,
 		Name: name,
-		Err: err,
+		Err:  err,
 	}
 }
 
-func NewOpen(name string, err error) *Message {
+func NewOpen(name string, err string) *Message {
 	return &Message{
+		Type: Open,
 		Name: name,
-		Err: err,
+		Err:  err,
 	}
 }
 
-func NewHB(chunkHandleList []uint64, err error) *Message {
+func NewHB(chunkHandleList []uint64, err string) *Message {
 	return &Message{
+		Type:            HB,
 		ChunkHandleList: chunkHandleList,
-		Err: err,
+		Err:             err,
 	}
 }
 
 func NewCreateChunk(chunkHandle uint64) *Message {
 	return &Message{
+		Type:        CreateChunk,
 		ChunkHandle: chunkHandle,
 	}
 }
 
 func NewReadRequestM(name string, chunkIndex int) *Message {
 	return &Message{
+		Type:       ReadRequestM,
 		Name:       name,
 		ChunkIndex: chunkIndex,
 	}
 }
 
-func NewReadReplyM(chunkHandle uint64, chunkLocations []string, err error) *Message {
+func NewReadReplyM(chunkHandle uint64, chunkLocations []string, err string) *Message {
 	return &Message{
+		Type:           ReadReplyM,
 		ChunkHandle:    chunkHandle,
 		ChunkLocations: chunkLocations,
-		Err: err,
+		Err:            err,
 	}
 }
 
 func NewReadRequestCS(chunkHandle uint64, offset int, length int) *Message {
 	return &Message{
+		Type:        ReadRequestCS,
 		ChunkHandle: chunkHandle,
 		Offset:      offset,
 		Length:      length,
 	}
 }
 
-func NewReadReplyCS(data []byte, err error) *Message {
+func NewReadReplyCS(data []byte, err string) *Message {
 	return &Message{
+		Type: ReadReplyCS,
 		Data: data,
-		Err: err,
+		Err:  err,
 	}
 }
 
-func writeMsg(msg *Message, conn net.Conn) error{
+func writeMsg(msg *Message, conn net.Conn) error {
 	msgByte, err4 := json.Marshal(msg)
 	if err4 != nil {
 		return err4
