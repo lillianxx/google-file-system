@@ -120,7 +120,7 @@ func (m *master) handleconnection(conn net.Conn) {
 
 			switch msg.Type {
 			case Create:
-				var returnMsg Message
+				var returnMsg *Message
 				m.mu.Lock()
 				_, ok := m.fileMap[msg.Name]
 				if !ok {
@@ -129,36 +129,36 @@ func (m *master) handleconnection(conn net.Conn) {
 						size:            0,
 						chunkhandlelist: make([]chunkhandleStruct, 0),
 					}
-					returnMsg = *NewCreate(msg.Name, "")
+					returnMsg = NewCreate(msg.Name, "")
 				} else {
-					returnMsg = *NewCreate(msg.Name, FileNotFound)
+					returnMsg = NewCreate(msg.Name, FileNotFound)
 				}
 				m.mu.Unlock()
-				m.writeMsg(returnMsg, conn)
+				writeMsg(returnMsg, conn)
 			case Delete:
-				var returnMsg Message
+				var returnMsg *Message
 				m.mu.Lock()
 				_, ok := m.fileMap[msg.Name]
 				delete(m.fileMap, msg.Name)
 				m.mu.Unlock()
 				if ok {
-					returnMsg = *NewDelete(msg.Name, "")
+					returnMsg = NewDelete(msg.Name, "")
 				} else {
-					returnMsg = *NewDelete(msg.Name, FileNotFound)
+					returnMsg = NewDelete(msg.Name, FileNotFound)
 				}
-				m.writeMsg(returnMsg, conn)
+				writeMsg(returnMsg, conn)
 			case Open:
-				var returnMsg Message
+				var returnMsg *Message
 				m.mu.Lock()
 				_, ok := m.fileMap[msg.Name]
 				m.mu.Unlock()
 				if ok {
 					//what does client need?
-					returnMsg = *NewOpen(msg.Name, "")
+					returnMsg = NewOpen(msg.Name, "")
 				} else {
-					returnMsg = *NewOpen(msg.Name, FileNotFound)
+					returnMsg = NewOpen(msg.Name, FileNotFound)
 				}
-				m.writeMsg(returnMsg, conn)
+				writeMsg(returnMsg, conn)
 			case ReadRequestM:
 				// i am going to use the write Msg in message.go
 				fileName := msg.Name
@@ -238,17 +238,4 @@ func (m *master) handleconnection(conn net.Conn) {
 		conn.Close() //not chunkserver or client (improper req msg?)
 		return
 	}
-}
-
-func (m *master) writeMsg(msg Message, conn net.Conn) {
-	msgByte, err4 := json.Marshal(msg)
-	if err4 != nil {
-		return
-	}
-	msgByte = append(msgByte, '\n')
-	_, err5 := conn.Write(msgByte)
-	if err5 != nil {
-		return
-	}
-	return
 }
