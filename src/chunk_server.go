@@ -7,13 +7,16 @@ import (
 	"strconv"
 	"time"
 	"encoding/json"
+	"bufio"
+	"sync"
 )
 
 const (
-	length = 10000
+	chunkSize = 10000
 )
 
 type chunkServer struct {
+	mu sync.Mutex
 	conn net.Conn
 	ln   net.Listener  // listen for client connection
 	done chan struct{} // exit goroutine
@@ -23,7 +26,8 @@ type chunkServer struct {
 }
 
 type chunk struct {
-	content [length]byte // each chunk contains an fixed size of bytes
+	content [chunkSize]byte // each chunk contains an fixed size of bytes
+	size int // keep track of the size of the chunk, how many byte did it write
 }
 
 func newChunkServer(hostport string, port int) (*chunkServer, error) {
@@ -108,6 +112,47 @@ func (cs *chunkServer) listen() {
 }
 
 func (cs *chunkServer) handleClient(conn net.Conn) {
+	reader := bufio.NewReader(conn)
+	msg, err1 := readMsg(reader)
+	if err1 != nil {
+		conn.Close()
+		return
+	}
+
+	chunkHandle := msg.ChunkHandle
+	chunkOffset := msg.Offset
+	readlen := msg.Length
+	// need to get chunk using chunkhandle somehow
+	cs.mu.Lock()
+	diskOffset, ok:= cs.offsetMap[chunkHandle]
+	if !ok {
+		cs.mu.Unlock()
+		conn.Close()
+		return
+	}
+
+	content := cs.disk[diskOffset]
+	cs.mu.Unlock()
+
+	var end int
+	if chunkOffset+readlen > content.size{
+		end = content.size
+	} else {
+		end = chunkOffset+readlen
+	}
+
+	var data []byte
+	if chunkOffset >= 0 && chunkOffset < end{
+		data = content.content[chunkOffset:end]
+	}
+
+	// send data back to client
+	replyMsg := NewReadReplyCS(data, nil)
+	err2 := writeMsg(replyMsg, conn)
+	if err2 != nil {
+		conn.Close()
+		return
+	}
 	conn.Close()
 }
 
