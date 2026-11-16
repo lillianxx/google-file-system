@@ -29,7 +29,7 @@ type Message struct {
 	ChunkHandleList []uint64 // hb
 	ChunkIndex      int      // readrequestM
 	ChunkHandle     uint64   // createchunk, readreplyM read readrequestCS
-	Offset          int      // readrequestCS
+	Offset          int      // readrequestCS this is the offset inside the chunk
 	Length          int      // readrequestCS
 	Data            []byte   // length is equal to length field (readreplyCS)
 	ChunkLocations  []string // readreplyM
