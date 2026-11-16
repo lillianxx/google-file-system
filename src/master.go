@@ -114,6 +114,7 @@ func (m *master) handleconnection(conn net.Conn) {
 			var msg Message
 			err3 := json.Unmarshal(payload, &msg)
 			if err3 != nil {
+				conn.Close()
 				return
 			}
 
@@ -159,8 +160,43 @@ func (m *master) handleconnection(conn net.Conn) {
 				}
 				m.writeMsg(returnMsg, conn)
 			case ReadRequestM:
-				a := 1 //placeholder
-				a++
+				// i am going to use the write Msg in message.go
+				fileName := msg.Name
+				chunkIdx := msg.ChunkIndex
+				m.mu.Lock()
+				file, ok := m.fileMap[fileName]
+				if !ok {
+					m.mu.Unlock()
+					writeMsg(NewReadReplyM(0, nil, errors.New("file not found")), conn)
+					continue
+				}
+
+				if chunkIdx < 0 || chunkIdx >= len(file.chunkhandlelist) {
+					m.mu.Unlock()
+					writeMsg(NewReadReplyM(0, nil, errors.New("index out of range")), conn)
+					continue
+				}
+				chunkhandle := file.chunkhandlelist[chunkIdx].chunkhandle
+
+				cs1 := file.chunkhandlelist[chunkIdx].cs1
+				cs2 := file.chunkhandlelist[chunkIdx].cs2
+				cs3 := file.chunkhandlelist[chunkIdx].cs3
+
+				var locations []string
+				for _, addr := range []string{cs1, cs2, cs3} {
+					_, notEmpty := m.chunkServers[addr]
+					if notEmpty {
+						locations = append(locations, addr)
+					}
+				}
+				m.mu.Unlock()
+
+				replyMsg := NewReadReplyM(chunkhandle, locations, nil)
+				err5 := writeMsg(replyMsg, conn)
+				if err5 != nil {
+					conn.Close()
+					return // need error handling here
+				}
 			/*case "RecordAppend":
 				a := 1 //placeholder
 				a++*/
