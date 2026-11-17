@@ -210,29 +210,3 @@ func (c *client) Read(path string, offset int, length int) ([]byte, error) {
 func (c *client) RecordAppend(path string, data []byte) error {
 	return errors.New("not yet implemented")
 }
-
-// func (c *client) writeMsg(msg *Message, conn net.Conn) error{
-// 	msgByte, err4 := json.Marshal(msg)
-// 	if err4 != nil {
-// 		return err4
-// 	}
-// 	msgByte = append(msgByte, '\n')
-// 	_, err5 := conn.Write(msgByte)
-// 	if err5 != nil {
-// 		return err5
-// 	}
-// 	return nil
-// }
-
-// func (c *client) readMsg(reader *bufio.Reader) (*Message, error) {
-// 	payload, err := reader.ReadBytes('\n')
-// 	if err != nil {
-// 		return nil, err
-// 	}
-// 	var m Message
-// 	err3 := json.Unmarshal(payload, &m)
-// 	if err3 != nil {
-// 		return nil, err3
-// 	}
-// 	return &m, nil
-// }
