@@ -40,7 +40,7 @@ func startChunkServers(t *testing.T, addr string, n int) []*chunkServer {
 			select {
 			case <-cs.done: // already stopped by the test
 			default:
-				cs.stop()
+				cs.stopCS()
 			}
 		}
 	})
@@ -316,7 +316,7 @@ func TestChunkServerCrashDetected(t *testing.T) {
 	eventually(t, time.Second, "registration", func() bool {
 		return numChunkServers(m) == 3
 	})
-	css[0].stop()
+	css[0].stopCS()
 
 	eventually(t, 4*heartbeatTimeout, "master to drop the crashed chunkserver", func() bool {
 		return numChunkServers(m) == 2
@@ -359,7 +359,7 @@ func TestChunkServerCrashDoesNotAffectClients(t *testing.T) {
 		return numChunkServers(m) == 3
 	})
 	mustOK(t, c.Create("before"), "create before crash")
-	css[1].stop()
+	css[1].stopCS()
 	eventually(t, 4*heartbeatTimeout, "crash detected", func() bool {
 		return numChunkServers(m) == 2
 	})
@@ -625,10 +625,10 @@ func TestReadFailsOverToNextReplica(t *testing.T) {
 	plantFile(t, m, css, "f", data)
 	c := openedClient(t, addr, "f")
 
-	css[0].stop() // cs1 of every chunk, before the master notices
+	css[0].stopCS() // cs1 of every chunk, before the master notices
 	mustRead(t, c, "f", 0, len(data), data)
 
-	css[1].stop() // only cs3 left
+	css[1].stopCS() // only cs3 left
 	mustRead(t, c, "f", 0, len(data), data)
 }
 
@@ -641,7 +641,7 @@ func TestReadAfterCrashDetected(t *testing.T) {
 	plantFile(t, m, css, "f", data)
 	c := openedClient(t, addr, "f")
 
-	css[0].stop()
+	css[0].stopCS()
 	eventually(t, 4*heartbeatTimeout, "master to drop the crashed chunkserver", func() bool {
 		return numChunkServers(m) == 2
 	})
@@ -666,7 +666,7 @@ func TestReadAllReplicasDown(t *testing.T) {
 	c := openedClient(t, addr, "f")
 
 	for _, cs := range css {
-		cs.stop()
+		cs.stopCS()
 	}
 	_, err := c.Read("f", 0, 10)
 	mustFail(t, err, "read with every replica down")
