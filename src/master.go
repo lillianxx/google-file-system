@@ -44,6 +44,7 @@ type chunkhandleStruct struct {
 type chunkServerMetadata struct {
 	// port int
 	addr string //"host:port" that clients dial
+	chunkHandleListCS []uint64 // keep track of all existing chunkhandles in this cs (for HB)
 }
 
 // create new master
@@ -230,9 +231,10 @@ func (m *master) handleconnection(conn net.Conn) {
 			var msg Message
 			err3 := json.Unmarshal(payload, &msg)
 			if err3 != nil {
-				return
+				continue
 			}
-			_ = msg //only "heartbeat" for now
+			// receive HB from cs
+			// empty because we don't have record append
 		}
 	default:
 		conn.Close() //not chunkserver or client (improper req msg?)
