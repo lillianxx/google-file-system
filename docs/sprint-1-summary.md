@@ -2,10 +2,10 @@
 
 Use this template for both sprint summaries. For each sprint, commit a single summary to your GitHub repo and mark all partners. Please keep your submission under two pages.
 
-| **Sprint** | [1 or 2] |
+| **Sprint** | [1] |
 |---|---|
-| **Partner 1** | [Name, Andrew ID] |
-| **Partner 2** | [Name, Andrew ID] |
+| **Partner 1** | [Alexandra Yin, jianyuy] |
+| **Partner 2** | [Lillian Xia, lillianx] |
 | **Commit summarized** | [Commit hash of the state this summary describes] |
 
 ## 1. Sprint goals and status
@@ -14,8 +14,18 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 
 | **Goal** | **Status** |
 |---|---|
+|Basic Client API implementation|Done|
+|All RPCs between client/master/chunk servers working|Done|
+|Heartbeats sent between chunkserver/master|Done|
+|Implement create/open/close/read|Done|
+|Master assigns chunks to available chunk servers|not started|
+|Master keeps a list of all files|Done|
+|Client can open/close files|Done|
+|Write test cases for everything implemented here|---|
+
 
 *For any goal not done, say briefly why and what you will do about it.*
+The goal that was not started was because to assign chunks to available chunk servers, we would need to write to the file. However, we planned on implementing writing(recordAppend) in sprint 2, so assigning chunks should have been part of sprint 2. We will implement it with recordAppend in sprint 2.
 
 ## 2. Core component (Goal 1)
 
@@ -23,7 +33,11 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 
 - *What design decisions did you make, and why?*
 - *Did you make any changes to your specification from your proposal? If so, why?*
-- *How do you plan on implementing the remaining parts of your core component?*
+- *How do you plan on implementing the remaining parts of your core component?
+- 
+ For design decisions, we mostly stuck to our original design with client/master/chunkservers communicating through RPCs over TCP. 
+We decided to add two functions StopClient and stopCS, which can stop clients/chunk servers for testing their failures.
+The remaining parts of our core component is mainly related to recordAppend. We plan on implementing it similar to the GFS paper with some changes to leasing, which was specified in our proposal. 
 
 ## 3. Correctness testing (Goal 2)
 
@@ -42,15 +56,20 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 *Summarize each partner's main contributions this sprint.*
 
 | **Partner** | **Main contributions this sprint** |
-|---|---|
+|Alexandra|Test cases, message.go, main.go, heartbeats, read, RPCs between chunk servers and master/clients|
+|Lillian|client_api.go, setting up skeleton for client/master/chunk_server, create/delete/open/close, RPCs between master and clients|
 
 ## 7. Goals for the next sprint
 
 *List concrete goals that we can check in your next submission, with an owner for each. For the Sprint 2 summary, cover what you will finish before your presentation and final artifacts, and what you will cut if time runs short.*
 
 | **Goal** | **Owner** |
-|---|---|
+|Implement RecordAppend including leases|---|
+|Implement what the client does if any calls fail|---|
+|Improve master such that it can detect when chunkserver fail/crash and will reassign chunk metadata|---|  
+|Write test cases for these goals|---|
 
 ## 8. Risks and questions for course staff
 
-*What could stop you from meeting your goals? Is there anything you would like our feedback on?*
+*What could stop you from meeting your goals? Is there anything you would like our feedback on?
+If a giant asteroid destroys cmu it could stop us from meeting our goals. 

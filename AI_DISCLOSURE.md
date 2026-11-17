@@ -53,14 +53,14 @@ Name: Alexandra Yin
 
 ## Partner 2 Disclosure
 
-Name:
+Name: Lillian Xia
 
-Andrew ID:
+Andrew ID: lillianx
 
 ### 1. Did you use AI for this assignment?
 
 - [ ] Yes
-- [ ] No
+- [x] No
 
 > If you answered No, skip to Section 6 (Certification).
 
@@ -98,4 +98,4 @@ Andrew ID:
 
 By writing my name below, I affirm that I have fully disclosed my use of AI tools on this assignment. I understand that failure to do so may violate CMU’s Academic Integrity Policy.
 
-Name:
+Name: Lillian Xia
