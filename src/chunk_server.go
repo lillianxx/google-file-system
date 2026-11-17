@@ -75,8 +75,46 @@ func newChunkServer(hostport string, port int) (*chunkServer, error) {
 	cs.conn = conn
 	cs.ln = ln
 	go cs.heartbeat()
-	go cs.listen()
+	go cs.listenClient()
+	go cs.listenMaster()
 	return cs, nil
+}
+
+func (cs *chunkServer) listenMaster(){
+	reader := bufio.NewReader(cs.conn)
+	
+	for {
+		msg, err1 := readMsg(reader)
+		if err1 != nil{
+			return
+		}
+
+		msgType := msg.Type
+		switch msgType{
+		case HB:
+			toDelete := msg.ChunkHandleList
+			cs.mu.Lock()
+			for _, handle := range toDelete{
+				delete(cs.offsetMap, handle)
+			}
+			cs.mu.Unlock()
+		case CreateChunk:
+			cs.mu.Lock()
+			_, ok := cs.offsetMap[msg.ChunkHandle]
+			if ok {
+				cs.mu.Unlock()
+				continue
+			}
+			diskOffset := len(cs.disk)
+			cs.offsetMap[msg.ChunkHandle] = diskOffset
+			newChunk := chunk{
+				content: [chunkSize]byte{},
+				size: 0,
+			}
+			cs.disk = append(cs.disk, newChunk)
+			cs.mu.Unlock()
+		}
+	}
 }
 
 func (cs *chunkServer) heartbeat() {
@@ -87,21 +125,31 @@ func (cs *chunkServer) heartbeat() {
 		case <-cs.done:
 			return
 		case <-ticker.C:
-			msg := NewHB(nil, "") //change to chunkhandlelist it's not nil also the returns may be wrong also need to listen for master heartbeats somewhere
-			msgByte, err4 := json.Marshal(msg)
-			if err4 != nil {
-				return
+			// msg := NewHB(nil, "") //change to chunkhandlelist it's not nil also the returns may be wrong also need to listen for master heartbeats somewhere
+			// msgByte, err4 := json.Marshal(msg)
+			// if err4 != nil {
+			// 	return
+			// }
+			// msgByte = append(msgByte, '\n')
+			// _, err5 := cs.conn.Write(msgByte)
+			// if err5 != nil {
+			// 	return
+			// }
+			// make the chunk handle list out of the struct
+			var chunkHandleList []uint64
+			for chunkHandle := range cs.offsetMap{
+				chunkHandleList = append(chunkHandleList, chunkHandle)
 			}
-			msgByte = append(msgByte, '\n')
-			_, err5 := cs.conn.Write(msgByte)
-			if err5 != nil {
-				return
+			msg := NewHB(chunkHandleList, "")
+			err1 := writeMsg(msg, cs.conn)
+			if err1 != nil {
+				continue
 			}
 		}
 	}
 }
 
-func (cs *chunkServer) listen() {
+func (cs *chunkServer) listenClient() {
 	for {
 		conn, err := cs.ln.Accept()
 		if err != nil {
@@ -157,7 +205,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 }
 
 // To kill chunkserver?
-func (cs *chunkServer) stop() {
+func (cs *chunkServer) stopCS() {
 	close(cs.done)
 	cs.ln.Close()
 	cs.conn.Close()
