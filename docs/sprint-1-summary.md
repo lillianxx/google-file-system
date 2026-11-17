@@ -42,7 +42,7 @@ The remaining parts of our core component is mainly related to recordAppend. We 
 ## 3. Correctness testing (Goal 2)
 
 *In 1-2 paragraphs, explain the progress of your correctness testing. How have you begun to implement correctness tests, and how have you verified that your tests capture relevant aspects of your specification?*
-we test the normal behavior of create delete open close and read in our gft_test.go file. We also have test cases designated for concurrency as well. For read, since we don't have record append yet so we create a helper function that distribute chunks directly to chunk servers and record the corresponding metadata on master. 
+We test the normal behavior of create delete open close and read in our gfs_test.go file. We also have test cases designated for concurrency as well. For read, since we don't have record append yet so we create a helper function that distribute chunks directly to chunk servers and record the corresponding metadata on master. 
 When we didn't finish implementing client apis and run the test cases, some of them didn't pass.
 
 ## 4. Performance evaluation (Goal 2)
