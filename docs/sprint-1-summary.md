@@ -21,7 +21,7 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 |Master assigns chunks to available chunk servers|not started|
 |Master keeps a list of all files|Done|
 |Client can open/close files|Done|
-|Write test cases for everything implemented here|---|
+|Write test cases for everything implemented here|Done|
 
 
 *For any goal not done, say briefly why and what you will do about it.*
@@ -42,20 +42,25 @@ The remaining parts of our core component is mainly related to recordAppend. We 
 ## 3. Correctness testing (Goal 2)
 
 *In 1-2 paragraphs, explain the progress of your correctness testing. How have you begun to implement correctness tests, and how have you verified that your tests capture relevant aspects of your specification?*
+we test the normal behavior of create delete open close and read in our gft_test.go file. We also have test cases designated for concurrency as well. For read, since we don't have record append yet so we create a helper function that distribute chunks directly to chunk servers and record the corresponding metadata on master. 
+When we didn't finish implementing client apis and run the test cases, some of them didn't pass.
 
 ## 4. Performance evaluation (Goal 2)
 
 *Which metrics do you measure, and which parameters do you vary (for example load, cluster size, or fault rate)? What is the status of your benchmark code? For Sprint 2, include preliminary results as a small table or graph. Also tell us how to run the benchmarks.*
+we don't have performance evaluation plan in our sprint 1
 
 ## 5. Demonstration application (Goal 3)
 
 *What is its status? Which features of your component will it show, and how will it show fault tolerance during your presentation? It is fine if this has not started at Sprint 1.*
+we don't have demonstration app in our sprint1.
 
 ## 6. Who did what
 
 *Summarize each partner's main contributions this sprint.*
 
 | **Partner** | **Main contributions this sprint** |
+|---|---|
 |Alexandra|Test cases, message.go, main.go, heartbeats, read, RPCs between chunk servers and master/clients|
 |Lillian|client_api.go, setting up skeleton for client/master/chunk_server, create/delete/open/close, RPCs between master and clients|
 
@@ -64,10 +69,12 @@ The remaining parts of our core component is mainly related to recordAppend. We 
 *List concrete goals that we can check in your next submission, with an owner for each. For the Sprint 2 summary, cover what you will finish before your presentation and final artifacts, and what you will cut if time runs short.*
 
 | **Goal** | **Owner** |
-|Implement RecordAppend including leases|---|
-|Implement what the client does if any calls fail|---|
-|Improve master such that it can detect when chunkserver fail/crash and will reassign chunk metadata|---|  
-|Write test cases for these goals|---|
+|---|---|
+|Implement RecordAppend including leases|---Alexandra and Lillian since this is the core component and it requires a lot of work|
+|Implement what the client does if any calls fail|---Alexandra|
+|Improve master such that it can detect when chunkserver fail/crash and will reassign chunk metadata|---Lillian|  
+|Write test cases for these goals|---Alexandra|
+we will discuss and agree with the setup and distribute our work so the final owner may differ 
 
 ## 8. Risks and questions for course staff
 
