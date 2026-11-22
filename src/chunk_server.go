@@ -13,7 +13,7 @@ import (
 
 const (
 	chunkSize = 10000
-	leaseTimeoutMillis = 60000
+	// leaseTimeoutMillis = 60000
 )
 
 type chunkServer struct {
@@ -31,8 +31,9 @@ type chunk struct {
 	content [chunkSize]byte // each chunk contains an fixed size of bytes
 	size    int             // keep track of the size of the chunk, how many byte did it write
 	version int				//
-	primary int				//what does this do???????????????????????????????????????????????????????????????????????????????????
-	isPrimary bool
+	// primary int				//what does this do???????????????????????????????????????????????????????????????????????????????????
+	// isPrimary bool
+	leaseExpireTime time.Time
 	secondaries []string	//addrs of secondaries
 }
 
@@ -141,13 +142,21 @@ func (cs *chunkServer) listenMaster(){
 				cs.mu.Unlock()
 				continue
 			}
+			// if (port == cs.port){
+			// 	chunk.isPrimary = true
+			// 	chunk.secondaries = addrlist[1:]
+			// 	go cs.leaseTimeout(*chunk)
+			// } else{
+			// 	chunk.isPrimary = false
+			// }
+
 			if (port == cs.port){
-				chunk.isPrimary = true
+				chunk.leaseExpireTime = time.Now().Add(leaseDuration)
 				chunk.secondaries = addrlist[1:]
-				go cs.leaseTimeout(*chunk)
 			} else{
-				chunk.isPrimary = false
+				chunk.leaseExpireTime = time.Time{}   // 不是 primary（如果以前是，现在也不是了）
 			}
+
 			chunk.version = msg.VersionNum
 			cs.mu.Unlock()
 		}
@@ -256,7 +265,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 			return
 		}
 		chunk := &cs.disk[chunkoffset]
-		if !chunk.isPrimary {
+		if time.Now().After(chunk.leaseExpireTime) {
 			//send err msg
 			cs.mu.Unlock()
 			writeMsg(NewRAAck("not primary"), conn)
@@ -292,7 +301,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		n := len(msg.Data)
 		if n > chunkSize {
 			cs.mu.Unlock()
-			writeMsg(NewRAAck("record larger than a chunk"), conn)
+			writeMsg(NewRAAck("RecordTooLarge"), conn)
 			conn.Close()
 			return
 		}
@@ -305,7 +314,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 			// if too large, pad and let client write to the next chunkhandle
 			chunk.size = chunkSize
 			fwd = NewRAMulticast(true, nil, handle)
-			reply = "chunk full"
+			reply = ChunkFull
 		} else {
 			offset := chunk.size
 			copy(chunk.content[offset:], msg.Data)
@@ -374,12 +383,12 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 	}
 }
 
-func (cs *chunkServer) leaseTimeout(chunk chunk){
-	_ = time.After(time.Duration(leaseTimeoutMillis) * time.Millisecond)
-	cs.mu.Lock()
-	chunk.isPrimary = false
-	cs.mu.Unlock()
-}
+// func (cs *chunkServer) leaseTimeout(chunk chunk){
+// 	_ = time.After(time.Duration(leaseTimeoutMillis) * time.Millisecond)
+// 	cs.mu.Lock()
+// 	chunk.isPrimary = false
+// 	cs.mu.Unlock()
+// }
 
 //should this be an infinite for loop? to keep trying to write the multicast message also the error msg isn't used at all oops
 func (cs *chunkServer) writeMulticastMsg(msg *Message, addr1 string) error {

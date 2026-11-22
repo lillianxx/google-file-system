@@ -15,8 +15,8 @@ import (
 )
 
 var (
-	leaseDuration = time.Duration(leaseTimeoutMillis) * time.Millisecond // 和 cs 用同一个值
-	leaseMargin   = 1 * time.Second                                      // master 多等这么久
+	leaseDuration = 60 * time.Second
+	leaseMargin   = 1 * time.Second
 )
 
 const (
@@ -223,7 +223,8 @@ func (m *master) handleconnection(conn net.Conn) {
 				}
 
 				var newChunks []string
-				if len(f.chunkhandlelist) == 0 {
+				lastFull := msg.ChunkFull && len(f.chunkhandlelist) > 0 && f.chunkhandlelist[len(f.chunkhandlelist)-1].chunkhandle == msg.ChunkHandle
+				if len(f.chunkhandlelist) == 0 || lastFull {
 					_, addrs, err := m.allocateChunkLocked(f)
 					if err != nil {
 						m.mu.Unlock()
