@@ -14,6 +14,11 @@ import (
 	"encoding/json"
 )
 
+var (
+	leaseDuration = time.Duration(leaseTimeoutMillis) * time.Millisecond // 和 cs 用同一个值
+	leaseMargin   = 1 * time.Second                                      // master 多等这么久
+)
+
 const (
 	heartbeatInterval = 100 * time.Millisecond
 	heartbeatTimeout  = 5 * heartbeatInterval
@@ -48,6 +53,8 @@ type chunkServerMetadata struct {
 	// port int
 	addr string //"host:port" that clients dial
 	chunkHandleListCS []uint64 // keep track of all existing chunkhandles in this cs (for HB)
+	conn net.Conn
+	mu sync.Mutex
 }
 
 // create new master
@@ -164,6 +171,7 @@ func (m *master) handleconnection(conn net.Conn) {
 					returnMsg = NewOpen(msg.Name, FileNotFound)
 				}
 				writeMsg(returnMsg, conn)
+
 			case ReadRequestM:
 				// i am going to use the write Msg in message.go
 				fileName := msg.Name
@@ -202,9 +210,88 @@ func (m *master) handleconnection(conn net.Conn) {
 					conn.Close()
 					return // need error handling here
 				}
-			/*case "RecordAppend":
-			a := 1 //placeholder
-			a++*/
+			case RARequestM:
+				filename := msg.Name
+
+				m.mu.Lock()
+				// ensure file exist
+				f, ok := m.fileMap[filename]
+				if !ok {
+					m.mu.Unlock()
+					writeMsg(&Message{Type: RAReplyM, Err: FileNotFound}, conn)
+					continue
+				}
+
+				var newChunks []string
+				if len(f.chunkhandlelist) == 0 {
+					_, addrs, err := m.allocateChunkLocked(f)
+					if err != nil {
+						m.mu.Unlock()
+						writeMsg(&Message{Type: RAReplyM, Err: err.Error()}, conn)
+						continue
+					}
+					newChunks = addrs
+				}
+
+				lastChunk := len(m.fileMap[filename].chunkhandlelist)
+				lastChunkMetaData := &f.chunkhandlelist[lastChunk-1]
+				chunkHandle := lastChunkMetaData.chunkhandle
+
+				// keep track of stil alive replica
+				var alive []string
+				for _, a := range []string{lastChunkMetaData.cs1, lastChunkMetaData.cs2, lastChunkMetaData.cs3} {
+					if _, ok := m.chunkServers[a]; ok {
+						alive = append(alive, a)
+					}
+				}
+
+				// granting new lease
+				grantNew := false
+				if lastChunkMetaData.primary == "" || time.Now().After(lastChunkMetaData.leaseTime) {
+					if len(alive) == 0 {
+						m.mu.Unlock()
+						writeMsg(&Message{Type: RAReplyM, Err: "no live replica"}, conn)
+						continue
+					}
+					newPrimary := alive[0]
+					for _, a := range alive {
+						if a == lastChunkMetaData.primary {
+							newPrimary = a
+						}
+					}
+					lastChunkMetaData.version++
+					lastChunkMetaData.primary = newPrimary
+					lastChunkMetaData.leaseTime = time.Now().Add(leaseDuration + leaseMargin)
+					grantNew = true
+				}
+
+				// CSAddr：idx0=primary idx1 2 = secondary
+				primary := lastChunkMetaData.primary
+				version := lastChunkMetaData.version
+				CSAddr := []string{primary}
+				for _, a := range alive {
+					if a != primary {
+						CSAddr = append(CSAddr, a)
+					}
+				}
+				m.mu.Unlock()
+
+				for _, a := range newChunks {
+					m.sendToCS(a, NewCreateChunk(chunkHandle))
+				}
+				if grantNew {
+					for _, a := range CSAddr {
+						m.sendToCS(a, NewBroadcastLease(CSAddr, chunkHandle, version))
+					}
+				}
+
+				replyMsg := NewRAReplyM(CSAddr, chunkHandle)
+				err6 := writeMsg(replyMsg, conn)
+				if err6 != nil {
+					conn.Close()
+					return // need error handling here
+				}
+
 			default:
 				writeMsg(&Message{Type: msg.Type, Err: "unknown request"}, conn)
 			}
@@ -218,7 +305,7 @@ func (m *master) handleconnection(conn net.Conn) {
 		}
 		addr := net.JoinHostPort(host, strconv.Itoa(msg.Port))
 		m.mu.Lock()
-		m.chunkServers[addr] = &chunkServerMetadata{addr: addr}
+		m.chunkServers[addr] = &chunkServerMetadata{addr: addr, conn: conn}
 		m.mu.Unlock()
 
 		for {
@@ -244,4 +331,53 @@ func (m *master) handleconnection(conn net.Conn) {
 		conn.Close() //not chunkserver or client (improper req msg?)
 		return
 	}
+}
+
+// sendToCS sends one message to the chunkserver at addr over its registration
+// connection. Do NOT call while holding m.mu.
+func (m *master) sendToCS(addr string, msg *Message) error {
+	m.mu.Lock()
+	cs, ok := m.chunkServers[addr]
+	m.mu.Unlock()
+	if !ok {
+		return errors.New("chunkserver not registered: " + addr)
+	}
+
+	cs.mu.Lock()
+	err := writeMsg(msg, cs.conn)
+	cs.mu.Unlock()
+	return err
+}
+
+// allocateChunkLocked creates a new chunk for f, placed on up to 3 live
+// chunkservers, and appends it to f.chunkhandlelist.
+// Caller must hold m.mu. It returns the new handle and the addrs that must be
+// sent CreateChunk (after the caller releases m.mu).
+func (m *master) allocateChunkLocked(f *file) (uint64, []string, error) {
+	var addrs []string
+	for addr := range m.chunkServers {
+		addrs = append(addrs, addr)
+		if len(addrs) == 3 {
+			break
+		}
+	}
+	if len(addrs) == 0 {
+		return 0, nil, errors.New("no chunkservers available")
+	}
+
+	// allocate a new chunkhandle
+	handle := m.nextChunkHandle
+	m.nextChunkHandle++
+
+	slots := make([]string, 3)
+	copy(slots, addrs)
+	f.chunkhandlelist = append(f.chunkhandlelist, chunkhandleStruct{
+		chunkhandle: handle,
+		cs1:         slots[0],
+		cs2:         slots[1],
+		cs3:         slots[2],
+		// placeholder for lease
+	})
+
+	return handle, addrs, nil
 }
