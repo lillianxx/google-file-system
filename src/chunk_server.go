@@ -13,6 +13,7 @@ import (
 
 const (
 	chunkSize = 10000
+	leaseTimeoutMillis = 60000
 )
 
 type chunkServer struct {
@@ -121,6 +122,29 @@ func (cs *chunkServer) listenMaster(){
 			cs.mu.Unlock()
 		case BroadcastLease:
 			cs.mu.Lock()
+			addrlist := msg.CSAddr
+			chunkoffset := cs.offsetMap[msg.ChunkHandle]
+			chunk := cs.disk[chunkoffset]
+			
+			//check if it's the primary
+			_, portstr, err := net.SplitHostPort(addrlist[0])
+			if err != nil {
+				cs.mu.Unlock()
+				continue
+			}
+			port, err := strconv.Atoi(portstr)
+			if err != nil {
+				cs.mu.Unlock()
+				continue
+			}
+			if (port == cs.port){
+				chunk.isPrimary = true
+				chunk.secondaries = addrlist[1:]
+				go cs.leaseTimeout(chunk)
+			} else{
+				chunk.isPrimary = false
+			}
+			chunk.version = msg.VersionNum
 			cs.mu.Unlock()
 		}
 	}
@@ -168,6 +192,7 @@ func (cs *chunkServer) listenClient() {
 	}
 }
 
+//not always client, could be a primary chunk server
 func (cs *chunkServer) handleClient(conn net.Conn) {
 	reader := bufio.NewReader(conn)
 	msg, err1 := readMsg(reader)
@@ -175,42 +200,122 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		conn.Close()
 		return
 	}
+	switch msg.Type{
+	case ReadRequestCS:
+		chunkHandle := msg.ChunkHandle
+		chunkOffset := msg.Offset
+		readlen := msg.Length
 
-	chunkHandle := msg.ChunkHandle
-	chunkOffset := msg.Offset
-	readlen := msg.Length
-	// need to get chunk using chunkhandle somehow
-	cs.mu.Lock()
-	diskOffset, ok := cs.offsetMap[chunkHandle]
-	if !ok {
+		cs.mu.Lock()
+		diskOffset, ok := cs.offsetMap[chunkHandle]
+		if !ok {
+			cs.mu.Unlock()
+			conn.Close()
+			return
+		}
+
+		content := cs.disk[diskOffset]
 		cs.mu.Unlock()
-		conn.Close()
-		return
-	}
 
-	content := cs.disk[diskOffset]
+		var end int
+		if chunkOffset+readlen > content.size {
+			end = content.size
+		} else {
+			end = chunkOffset + readlen
+		}
+
+		var data []byte
+		if chunkOffset >= 0 && chunkOffset < end {
+			data = content.content[chunkOffset:end]
+		}
+
+		// send data back to client
+		replyMsg := NewReadReplyCS(data, "")
+		err2 := writeMsg(replyMsg, conn)
+		if err2 != nil {
+			conn.Close()
+			return
+		}
+		conn.Close()
+	case RAUnicast:
+		cs.mu.Lock()
+		chunkhandle := msg.ChunkHandle
+		chunkoffset := cs.offsetMap[chunkhandle]
+		chunk := cs.disk[chunkoffset]
+		if !chunk.isPrimary {
+			//send err msg
+			cs.mu.Unlock()
+			return
+		}
+		n := len(msg.Data)
+		if (n + chunk.size > chunkSize){
+			//write padding
+			msg := NewRAMulticast(true, nil, msg.ChunkHandle)
+			go cs.writeMulticastMsg(msg, chunk.secondaries[0])
+			go cs.writeMulticastMsg(msg, chunk.secondaries[1])
+			
+			msg1 := NewRAAck("recordappend error too long")
+			err6 := writeMsg(msg1, conn)
+			if err6 != nil {
+				//should it keep retrying
+			}
+		} else {
+			//write the data, request lease extension?
+			msg := NewRAMulticast(false, msg.Data, msg.ChunkHandle)
+			go cs.writeMulticastMsg(msg, chunk.secondaries[0])
+			go cs.writeMulticastMsg(msg, chunk.secondaries[1])
+
+			msg1 := NewRAAck("")
+			err6 := writeMsg(msg1, conn)
+			if err6 != nil {
+				//should it keep retrying
+			}
+		}
+		cs.mu.Unlock()
+	case RAMulticast:
+		cs.mu.Lock()
+		chunkhandle := msg.ChunkHandle
+		chunkoffset := cs.offsetMap[chunkhandle]
+		chunk := cs.disk[chunkoffset]
+		if msg.Pad {
+			//how do we write padding????????
+			msg := NewRAAck("")
+			err5 := writeMsg(msg, conn)
+			if err5 != nil {
+				//idk
+			}
+		} else{
+			copy(chunk.content[chunk.size:], msg.Data)
+			chunk.size = chunk.size + len(msg.Data)
+			msg := NewRAAck("")
+			err5 := writeMsg(msg, conn)
+			if err5 != nil {
+				//should it keep retrying or like no lowkey this hella faulty
+			}
+		}
+		cs.mu.Unlock()
+	}
+}
+
+func (cs *chunkServer) leaseTimeout(chunk chunk){
+	_ = time.After(time.Duration(leaseTimeoutMillis) * time.Millisecond)
+	cs.mu.Lock()
+	chunk.isPrimary = false
 	cs.mu.Unlock()
+}
 
-	var end int
-	if chunkOffset+readlen > content.size {
-		end = content.size
-	} else {
-		end = chunkOffset + readlen
+//should this be an infinite for loop? to keep trying to write the multicast message also the error msg isn't used at all oops
+func (cs *chunkServer) writeMulticastMsg(msg *Message, addr1 string) error {
+	addr, err := net.ResolveTCPAddr("tcp", addr1)
+	if err != nil {
+		return err
 	}
-
-	var data []byte
-	if chunkOffset >= 0 && chunkOffset < end {
-		data = content.content[chunkOffset:end]
+	conn, err := net.DialTCP("tcp", nil, addr)
+	if err != nil {
+		return err
 	}
-
-	// send data back to client
-	replyMsg := NewReadReplyCS(data, "")
-	err2 := writeMsg(replyMsg, conn)
-	if err2 != nil {
-		conn.Close()
-		return
-	}
-	conn.Close()
+	err = writeMsg(msg, conn)
+	return err
 }
 
 // To kill chunkserver?
