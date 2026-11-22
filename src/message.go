@@ -33,6 +33,8 @@ const (
 const (
 	IndexOutOfRange = "index out of range"
 	FileNotFound    = "file not found"
+	ChunkFull = "chunk full"
+	RecordTooLarge = "record larger than a chunk"
 )
 
 type Message struct {
@@ -49,6 +51,7 @@ type Message struct {
 	CSAddr			[]string // RAReply, braodcastLease
 	Pad				bool	 // RAMulticast
 	VersionNum		int		 // broadcastLease
+	ChunkFull bool // RARequestM when this chunk if full ask for a new one
 	Err             string   // for create delete open hb replies RAAck
 }
 
