@@ -25,12 +25,12 @@ type master struct {
 	ln              net.Listener
 	fileMap         map[string]*file                //map[file name/path] --> file info
 	chunkServers    map[string]*chunkServerMetadata //map["host:port"] --> chunkserver info
-	nextChunkHandle uint64
+	nextChunkHandle uint64 // used for distributing chunks to chunkservers
 }
 
 type file struct {
 	name            string
-	size            uint64
+	size            uint64 // update whenever we append sth to the file
 	chunkhandlelist []chunkhandleStruct // map from each chunk identifier to 3 chunk servers
 }
 
@@ -39,6 +39,9 @@ type chunkhandleStruct struct {
 	cs1         string
 	cs2         string
 	cs3         string
+	version int // version number for stale chunk
+	primary string // set which is the primary replica for this chunk
+	leaseTime time.Time // change the type later
 }
 
 type chunkServerMetadata struct {
@@ -97,6 +100,7 @@ func (m *master) handleconnection(conn net.Conn) {
 	var msg Message
 	err3 := json.Unmarshal(payload, &msg)
 	if err3 != nil {
+		conn.Close()
 		return
 	}
 
