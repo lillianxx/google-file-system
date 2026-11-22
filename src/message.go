@@ -20,6 +20,13 @@ const (
 	ReadReplyM
 	ReadRequestCS
 	ReadReplyCS
+	RARequestM
+	RAReplyM
+	RAUnicast
+	RAMulticast
+	RAAck
+	BroadcastLease
+	RenewLease
 )
 
 const (
@@ -33,12 +40,15 @@ type Message struct {
 	Name            string   // create delete open readrequestm
 	ChunkHandleList []uint64 // hb
 	ChunkIndex      int      // readrequestM
-	ChunkHandle     uint64   // createchunk, readreplyM read readrequestCS
+	ChunkHandle     uint64   // createchunk, readreplyM read readrequestCS, RAReplyM, uni/multicast, lease
 	Offset          int      // readrequestCS this is the offset inside the chunk
 	Length          int      // readrequestCS
 	Data            []byte   // length is equal to length field (readreplyCS)
 	ChunkLocations  []string // readreplyM
-	Err             string   // for create delete open hb replies
+	CSAddr			[]string // RAReply, braodcastLease
+	Pad				bool	 // RAMulticast
+	VersionNum		int		 // broadcastLease
+	Err             string   // for create delete open hb replies RAAck
 }
 
 func NewClientJoin() *Message {
@@ -124,6 +134,61 @@ func NewReadReplyCS(data []byte, err string) *Message {
 		Type: ReadReplyCS,
 		Data: data,
 		Err:  err,
+	}
+}
+
+func NewRARequestM(name string) *Message {
+	return &Message{
+		Type: RARequestM,
+		Name: name,
+	}
+}
+
+func NewRAReplyM(csaddr []string,  chunkhandle uint64) *Message {
+	return &Message{
+		Type: RAReplyM,
+		CSAddr: csaddr,
+		ChunkHandle: chunkhandle,
+	}
+}
+
+func NewRAUnicast(data []byte, chunkhandle uint64) *Message {
+	return &Message{
+		Type: RAUnicast,
+		Data: data,
+		ChunkHandle: chunkhandle,
+	}
+}
+
+func NewRAMulticast(pad bool, data []byte, chunkhandle uint64) *Message {
+	return &Message{
+		Type: RAMulticast,
+		Pad: pad,
+		Data: data,
+		ChunkHandle: chunkhandle,
+	}
+}
+
+func NewRAAck(err string) *Message {
+	return &Message{
+		Type: RAAck,
+		Err: err,
+	}
+}
+
+func NewBroadcastLease(csaddr []string, chunkhandle uint64, versionnum int) *Message {
+	return &Message{
+		Type: BroadcastLease,
+		CSAddr: csaddr, 
+		ChunkHandle: chunkhandle,
+		VersionNum: versionnum,
+	}
+}
+
+func NewRenewLease(chunkhandle uint64) *Message {
+	return &Message{
+		Type: RenewLease,
+		ChunkHandle: chunkhandle,
 	}
 }
 

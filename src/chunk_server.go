@@ -17,6 +17,7 @@ const (
 
 type chunkServer struct {
 	mu   sync.Mutex
+	port int
 	conn net.Conn
 	ln   net.Listener  // listen for client connection
 	done chan struct{} // exit goroutine
@@ -28,6 +29,10 @@ type chunkServer struct {
 type chunk struct {
 	content [chunkSize]byte // each chunk contains an fixed size of bytes
 	size    int             // keep track of the size of the chunk, how many byte did it write
+	version int				//
+	primary int				//what does this do???????????????????????????????????????????????????????????????????????????????????
+	isPrimary bool
+	secondaries []string	//addrs of secondaries
 }
 
 func newChunkServer(hostport string, port int) (*chunkServer, error) {
@@ -74,6 +79,7 @@ func newChunkServer(hostport string, port int) (*chunkServer, error) {
 
 	cs.conn = conn
 	cs.ln = ln
+	cs.port = port
 	go cs.heartbeat()
 	go cs.listenClient()
 	go cs.listenMaster()
@@ -112,6 +118,9 @@ func (cs *chunkServer) listenMaster(){
 				size: 0,
 			}
 			cs.disk = append(cs.disk, newChunk)
+			cs.mu.Unlock()
+		case BroadcastLease:
+			cs.mu.Lock()
 			cs.mu.Unlock()
 		}
 	}
