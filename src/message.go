@@ -9,17 +9,18 @@ import (
 type MsgType int
 
 const (
-	ClientJoin MsgType = iota
-	CSJoin
-	Create
-	Delete
-	Open
-	HB
-	CreateChunk
-	ReadRequestM
-	ReadReplyM
-	ReadRequestCS
-	ReadReplyCS
+	ClientJoin MsgType = iota // client->master
+	CSJoin // cs->master
+	Create // client->master
+	Delete // client->master
+	Open // client->master
+	HB // cs <-> master
+	CreateChunk // master -> cs
+	ReadRequestM // client -> master
+	ReadReplyM // master -> client
+	ReadRequestCS // client -> cs
+	ReadReplyCS // cs -> client
+
 	RARequestM
 	RAReplyM
 	RAUnicast
