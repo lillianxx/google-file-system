@@ -132,7 +132,7 @@ func (c *client) Read(path string, offset int, length int) ([]byte, error) {
 
 	result := make([]byte, 0, length)
 	pos := offset
-	// send read request message to Mater
+	// send read request message to Master
 	for len(result) < length {
 		chunkIdx := pos / chunkSize
 		chunkOffset := pos % chunkSize
@@ -208,5 +208,50 @@ func (c *client) Read(path string, offset int, length int) ([]byte, error) {
 }
 
 func (c *client) RecordAppend(path string, data []byte) error {
-	return errors.New("not yet implemented")
+		// check whether file open?
+	if _, ok := c.fileMap[path]; !ok {
+		return errors.New("recordAppend fail file not open")
+	}
+
+	//Master request
+	msg := NewRARequestM(path)
+	err1 := writeMsg(msg, c.conn)
+	if err1 != nil {
+		return errors.New("recordAppend fail at err1")
+	}
+
+	//Master reply
+	msgReply, err2 := readMsg(c.reader)
+	if err2 != nil || msgReply.Type != RAReplyM {
+		return errors.New("recordAppend fail at err2")
+	}
+	if msgReply.Err != "" {
+		return errors.New("recordAppend fail, " + msgReply.Err)
+	}
+
+	primaryChunkServer := msgReply.CSAddr[0]
+	connCS, err3 := net.Dial("tcp", primaryChunkServer)
+	if err3 != nil {
+		return errors.New("recordAppend fail when connecting to primary chunk server")
+	}
+
+	// write msg to CS
+	msgRARequest := NewRAUnicast(data, msgReply.ChunkHandle)
+	err4 := writeMsg(msgRARequest, connCS)
+	if err4 != nil {
+		connCS.Close()
+		return errors.New("recordAppend fail when writing to primary chunk server")
+	}
+
+	// read msg from cs
+	readerCS := bufio.NewReader(connCS)
+	m, err5 := readMsg(readerCS)
+	if err5 != nil || m.Type != RAAck || m.Err != "" {
+		connCS.Close()
+		return errors.New("recordAppend fail from message from chunkserver")
+	}
+
+	connCS.Close()
+	return nil
+
 }
