@@ -15,15 +15,20 @@ const (
 	maxOpenFiles = 3
 )
 
+// ErrRetry means the append failed for a temporary reason, call RecordAppend again
+var ErrRetry = errors.New("recordAppend: temporary failure, retry")
+
 type client struct {
 	conn    net.Conn // the conn and reader are designated to tcp connection to master
 	reader  *bufio.Reader
 	fileMap map[string]int //map[file name/path] --> ????? int is a placeholder
+	fullChunk map[string]uint64 // map from filename --> the chunk that primary claimed to be full
 }
 
 func NewClient(hostport string) (Client, error) {
 	client := &client{}
 	client.fileMap = make(map[string]int)
+	client.fullChunk = make(map[string]uint64)
 
 	//connect to master
 	addr, err := net.ResolveTCPAddr("tcp", hostport)
@@ -215,6 +220,12 @@ func (c *client) RecordAppend(path string, data []byte) error {
 
 	//Master request
 	msg := NewRARequestM(path)
+	if handle, ok := c.fullChunk[path]; ok {
+		msg.ChunkFull = true
+		msg.ChunkHandle = handle
+		delete(c.fullChunk, path)
+	}
+
 	err1 := writeMsg(msg, c.conn)
 	if err1 != nil {
 		return errors.New("recordAppend fail at err1")
@@ -225,14 +236,17 @@ func (c *client) RecordAppend(path string, data []byte) error {
 	if err2 != nil || msgReply.Type != RAReplyM {
 		return errors.New("recordAppend fail at err2")
 	}
-	if msgReply.Err != "" {
+	if msgReply.Err == FileNotFound {
 		return errors.New("recordAppend fail, " + msgReply.Err)
+	}
+	if msgReply.Err != "" {
+		return ErrRetry
 	}
 
 	primaryChunkServer := msgReply.CSAddr[0]
 	connCS, err3 := net.Dial("tcp", primaryChunkServer)
 	if err3 != nil {
-		return errors.New("recordAppend fail when connecting to primary chunk server")
+		return ErrRetry
 	}
 
 	// write msg to CS
@@ -240,18 +254,28 @@ func (c *client) RecordAppend(path string, data []byte) error {
 	err4 := writeMsg(msgRARequest, connCS)
 	if err4 != nil {
 		connCS.Close()
-		return errors.New("recordAppend fail when writing to primary chunk server")
+		return ErrRetry
 	}
 
 	// read msg from cs
 	readerCS := bufio.NewReader(connCS)
 	m, err5 := readMsg(readerCS)
-	if err5 != nil || m.Type != RAAck || m.Err != "" {
+	if err5 != nil || m.Type != RAAck {
 		connCS.Close()
-		return errors.New("recordAppend fail from message from chunkserver")
+		return ErrRetry
 	}
 
 	connCS.Close()
-	return nil
+	switch m.Err {
+	case "":
+		return nil
+	case RecordTooLarge:
+		return errors.New("recordAppend fail, " + m.Err)
+	case ChunkFull:
+		c.fullChunk[path] = msgReply.ChunkHandle
+		return ErrRetry
+	default:
+		return ErrRetry
+	}
 
 }
