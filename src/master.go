@@ -54,9 +54,8 @@ type chunkServerMetadata struct {
 	mu sync.Mutex
 	addr string //"host:port" that clients dial
 	conn net.Conn
-	//chunkHandleListCS []uint64 // keep track of all existing chunkhandles in this cs (for HB)
-	chunkHandleMapCS map[uint64]*chunkhandleStruct
-	CSchunkHandleList map[uint64]int //map of chunk handles the chunk server has sent through last heartbeat, chunkhandle -> version number map
+	chunkHandleMapCS map[uint64]*chunkhandleStruct //maps chunkhandle to the struct
+	CSchunkHandleList map[uint64]int //maps chunkhandle to version (sent from chunkserver)
 	stopHeartbeats chan bool	//close channel when we stop sending heartbeats
 }
 
