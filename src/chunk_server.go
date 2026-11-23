@@ -31,8 +31,6 @@ type chunk struct {
 	content [chunkSize]byte // each chunk contains an fixed size of bytes
 	size    int             // keep track of the size of the chunk, how many byte did it write
 	version int				//
-	// primary int				//what does this do???????????????????????????????????????????????????????????????????????????????????
-	// isPrimary bool
 	leaseExpireTime time.Time
 	secondaries []string	//addrs of secondaries
 }
@@ -142,13 +140,6 @@ func (cs *chunkServer) listenMaster(){
 				cs.mu.Unlock()
 				continue
 			}
-			// if (port == cs.port){
-			// 	chunk.isPrimary = true
-			// 	chunk.secondaries = addrlist[1:]
-			// 	go cs.leaseTimeout(*chunk)
-			// } else{
-			// 	chunk.isPrimary = false
-			// }
 
 			if (port == cs.port){
 				chunk.leaseExpireTime = time.Now().Add(leaseDuration)
@@ -171,16 +162,6 @@ func (cs *chunkServer) heartbeat() {
 		case <-cs.done:
 			return
 		case <-ticker.C:
-			// msg := NewHB(nil, "") //change to chunkhandlelist it's not nil also the returns may be wrong also need to listen for master heartbeats somewhere
-			// msgByte, err4 := json.Marshal(msg)
-			// if err4 != nil {
-			// 	return
-			// }
-			// msgByte = append(msgByte, '\n')
-			// _, err5 := cs.conn.Write(msgByte)
-			// if err5 != nil {
-			// 	return
-			// }
 			// make the chunk handle list out of the struct
 			var chunkHandleList []uint64
 
@@ -272,31 +253,6 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 			conn.Close()
 			return
 		}
-		// n := len(msg.Data)
-		// if (n + chunk.size > chunkSize){
-		// 	//write padding
-		// 	msg := NewRAMulticast(true, nil, msg.ChunkHandle)
-		// 	go cs.writeMulticastMsg(msg, chunk.secondaries[0])
-		// 	go cs.writeMulticastMsg(msg, chunk.secondaries[1])
-			
-		// 	msg1 := NewRAAck("recordappend error too long")
-		// 	err6 := writeMsg(msg1, conn)
-		// 	if err6 != nil {
-		// 		//should it keep retrying
-		// 	}
-		// } else {
-		// 	//write the data, request lease extension?
-		// 	msg := NewRAMulticast(false, msg.Data, msg.ChunkHandle)
-		// 	go cs.writeMulticastMsg(msg, chunk.secondaries[0])
-		// 	go cs.writeMulticastMsg(msg, chunk.secondaries[1])
-
-		// 	msg1 := NewRAAck("")
-		// 	err6 := writeMsg(msg1, conn)
-		// 	if err6 != nil {
-		// 		//should it keep retrying
-		// 	}
-		// }
-		// cs.mu.Unlock()
 
 		n := len(msg.Data)
 		if n > chunkSize {
@@ -345,23 +301,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 			return
 		}
 		chunk := &cs.disk[chunkoffset]
-		// if msg.Pad {
-		// 	//how do we write padding????????
-		// 	msg := NewRAAck("")
-		// 	err5 := writeMsg(msg, conn)
-		// 	if err5 != nil {
-		// 		//idk
-		// 	}
-		// } else{
-		// 	copy(chunk.content[chunk.size:], msg.Data)
-		// 	chunk.size = chunk.size + len(msg.Data)
-		// 	msg := NewRAAck("")
-		// 	err5 := writeMsg(msg, conn)
-		// 	if err5 != nil {
-		// 		//should it keep retrying or like no lowkey this hella faulty
-		// 	}
-		// }
-		// cs.mu.Unlock()
+		
 		if msg.Pad {
 			chunk.size = chunkSize
 		} else {
@@ -382,13 +322,6 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		conn.Close()
 	}
 }
-
-// func (cs *chunkServer) leaseTimeout(chunk chunk){
-// 	_ = time.After(time.Duration(leaseTimeoutMillis) * time.Millisecond)
-// 	cs.mu.Lock()
-// 	chunk.isPrimary = false
-// 	cs.mu.Unlock()
-// }
 
 //should this be an infinite for loop? to keep trying to write the multicast message also the error msg isn't used at all oops
 func (cs *chunkServer) writeMulticastMsg(msg *Message, addr1 string) error {
