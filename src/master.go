@@ -113,190 +113,7 @@ func (m *master) handleconnection(conn net.Conn) {
 
 	switch msg.Type {
 	case ClientJoin:
-		//listen for client requests
-		for {
-			payload, err := reader.ReadBytes('\n')
-			if err != nil {
-				if err != io.EOF {
-					fmt.Println("reader error:", err)
-				}
-				conn.Close()
-				return
-			}
-			var msg Message
-			err3 := json.Unmarshal(payload, &msg)
-			if err3 != nil {
-				conn.Close()
-				return
-			}
-
-			switch msg.Type {
-			case Create:
-				var returnMsg *Message
-				m.mu.Lock()
-				_, ok := m.fileMap[msg.Name]
-				if !ok {
-					m.fileMap[msg.Name] = &file{
-						name:            msg.Name,
-						size:            0,
-						chunkhandlelist: make([]chunkhandleStruct, 0),
-					}
-					returnMsg = NewCreate(msg.Name, "")
-				} else {
-					returnMsg = NewCreate(msg.Name, FileNotFound)
-				}
-				m.mu.Unlock()
-				writeMsg(returnMsg, conn)
-			case Delete:
-				var returnMsg *Message
-				m.mu.Lock()
-				_, ok := m.fileMap[msg.Name]
-				delete(m.fileMap, msg.Name)
-				m.mu.Unlock()
-				if ok {
-					returnMsg = NewDelete(msg.Name, "")
-				} else {
-					returnMsg = NewDelete(msg.Name, FileNotFound)
-				}
-				writeMsg(returnMsg, conn)
-			case Open:
-				var returnMsg *Message
-				m.mu.Lock()
-				_, ok := m.fileMap[msg.Name]
-				m.mu.Unlock()
-				if ok {
-					//what does client need?
-					returnMsg = NewOpen(msg.Name, "")
-				} else {
-					returnMsg = NewOpen(msg.Name, FileNotFound)
-				}
-				writeMsg(returnMsg, conn)
-
-			case ReadRequestM:
-				// i am going to use the write Msg in message.go
-				fileName := msg.Name
-				chunkIdx := msg.ChunkIndex
-				m.mu.Lock()
-				file, ok := m.fileMap[fileName]
-				if !ok {
-					m.mu.Unlock()
-					writeMsg(NewReadReplyM(0, nil, FileNotFound), conn)
-					continue
-				}
-
-				if chunkIdx < 0 || chunkIdx >= len(file.chunkhandlelist) {
-					m.mu.Unlock()
-					writeMsg(NewReadReplyM(0, nil, IndexOutOfRange), conn)
-					continue
-				}
-				chunkhandle := file.chunkhandlelist[chunkIdx].chunkhandle
-
-				cs1 := file.chunkhandlelist[chunkIdx].cs1
-				cs2 := file.chunkhandlelist[chunkIdx].cs2
-				cs3 := file.chunkhandlelist[chunkIdx].cs3
-
-				var locations []string
-				for _, addr := range []string{cs1, cs2, cs3} {
-					_, notEmpty := m.chunkServers[addr]
-					if notEmpty {
-						locations = append(locations, addr)
-					}
-				}
-				m.mu.Unlock()
-
-				replyMsg := NewReadReplyM(chunkhandle, locations, "")
-				err5 := writeMsg(replyMsg, conn)
-				if err5 != nil {
-					conn.Close()
-					return // need error handling here
-				}
-			case RARequestM:
-				filename := msg.Name
-
-				m.mu.Lock()
-				// ensure file exist
-				f, ok := m.fileMap[filename]
-				if !ok {
-					m.mu.Unlock()
-					writeMsg(&Message{Type: RAReplyM, Err: FileNotFound}, conn)
-					continue
-				}
-
-				var newChunks []string
-				lastFull := msg.ChunkFull && len(f.chunkhandlelist) > 0 && f.chunkhandlelist[len(f.chunkhandlelist)-1].chunkhandle == msg.ChunkHandle
-				if len(f.chunkhandlelist) == 0 || lastFull {
-					_, addrs, err := m.allocateChunkLocked(f)
-					if err != nil {
-						m.mu.Unlock()
-						writeMsg(&Message{Type: RAReplyM, Err: err.Error()}, conn)
-						continue
-					}
-					newChunks = addrs
-				}
-
-				lastChunk := len(m.fileMap[filename].chunkhandlelist)
-				lastChunkMetaData := &f.chunkhandlelist[lastChunk-1]
-				chunkHandle := lastChunkMetaData.chunkhandle
-
-				// keep track of stil alive replica
-				var alive []string
-				for _, a := range []string{lastChunkMetaData.cs1, lastChunkMetaData.cs2, lastChunkMetaData.cs3} {
-					if _, ok := m.chunkServers[a]; ok {
-						alive = append(alive, a)
-					}
-				}
-
-				// granting new lease
-				grantNew := false
-				if lastChunkMetaData.primary == "" || time.Now().After(lastChunkMetaData.leaseTime) {
-					if len(alive) == 0 {
-						m.mu.Unlock()
-						writeMsg(&Message{Type: RAReplyM, Err: "no live replica"}, conn)
-						continue
-					}
-					newPrimary := alive[0]
-					for _, a := range alive {
-						if a == lastChunkMetaData.primary {
-							newPrimary = a
-						}
-					}
-					lastChunkMetaData.version++
-					lastChunkMetaData.primary = newPrimary
-					lastChunkMetaData.leaseTime = time.Now().Add(leaseDuration + leaseMargin)
-					grantNew = true
-				}
-
-				// CSAddr：idx0=primary idx1 2 = secondary
-				primary := lastChunkMetaData.primary
-				version := lastChunkMetaData.version
-				CSAddr := []string{primary}
-				for _, a := range alive {
-					if a != primary {
-						CSAddr = append(CSAddr, a)
-					}
-				}
-				m.mu.Unlock()
-
-				for _, a := range newChunks {
-					m.sendToCS(a, NewCreateChunk(chunkHandle))
-				}
-				if grantNew {
-					for _, a := range CSAddr {
-						m.sendToCS(a, NewBroadcastLease(CSAddr, chunkHandle, version))
-					}
-				}
-
-				replyMsg := NewRAReplyM(CSAddr, chunkHandle)
-				err6 := writeMsg(replyMsg, conn)
-				if err6 != nil {
-					conn.Close()
-					return // need error handling here
-				}
-
-			default:
-				writeMsg(&Message{Type: msg.Type, Err: "unknown request"}, conn)
-			}
-		}
+		go m.handleClient(conn, reader)
 	case CSJoin:
 		//client needs host too, not just port: take host from this connection
 		host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
@@ -331,6 +148,193 @@ func (m *master) handleconnection(conn net.Conn) {
 	default:
 		conn.Close() //not chunkserver or client (improper req msg?)
 		return
+	}
+}
+
+//listen for client requests
+func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
+	for {
+		payload, err := reader.ReadBytes('\n')
+		if err != nil {
+			if err != io.EOF {
+				fmt.Println("reader error:", err)
+			}
+			conn.Close()
+			return
+		}
+		var msg Message
+		err3 := json.Unmarshal(payload, &msg)
+		if err3 != nil {
+			conn.Close()
+			return
+		}
+
+		switch msg.Type {
+		case Create:
+			var returnMsg *Message
+			m.mu.Lock()
+			_, ok := m.fileMap[msg.Name]
+			if !ok {
+				m.fileMap[msg.Name] = &file{
+					name:            msg.Name,
+					size:            0,
+					chunkhandlelist: make([]chunkhandleStruct, 0),
+				}
+				returnMsg = NewCreate(msg.Name, "")
+			} else {
+				returnMsg = NewCreate(msg.Name, FileNotFound)
+			}
+			m.mu.Unlock()
+			writeMsg(returnMsg, conn)
+		case Delete:
+			var returnMsg *Message
+			m.mu.Lock()
+			_, ok := m.fileMap[msg.Name]
+			delete(m.fileMap, msg.Name)
+			m.mu.Unlock()
+			if ok {
+				returnMsg = NewDelete(msg.Name, "")
+			} else {
+				returnMsg = NewDelete(msg.Name, FileNotFound)
+			}
+			writeMsg(returnMsg, conn)
+		case Open:
+			var returnMsg *Message
+			m.mu.Lock()
+			_, ok := m.fileMap[msg.Name]
+			m.mu.Unlock()
+			if ok {
+				//what does client need?
+				returnMsg = NewOpen(msg.Name, "")
+			} else {
+				returnMsg = NewOpen(msg.Name, FileNotFound)
+			}
+			writeMsg(returnMsg, conn)
+
+		case ReadRequestM:
+			// i am going to use the write Msg in message.go
+			fileName := msg.Name
+			chunkIdx := msg.ChunkIndex
+			m.mu.Lock()
+			file, ok := m.fileMap[fileName]
+			if !ok {
+				m.mu.Unlock()
+				writeMsg(NewReadReplyM(0, nil, FileNotFound), conn)
+				continue
+			}
+
+			if chunkIdx < 0 || chunkIdx >= len(file.chunkhandlelist) {
+				m.mu.Unlock()
+				writeMsg(NewReadReplyM(0, nil, IndexOutOfRange), conn)
+				continue
+			}
+			chunkhandle := file.chunkhandlelist[chunkIdx].chunkhandle
+
+			cs1 := file.chunkhandlelist[chunkIdx].cs1
+			cs2 := file.chunkhandlelist[chunkIdx].cs2
+			cs3 := file.chunkhandlelist[chunkIdx].cs3
+
+			var locations []string
+			for _, addr := range []string{cs1, cs2, cs3} {
+				_, notEmpty := m.chunkServers[addr]
+				if notEmpty {
+					locations = append(locations, addr)
+				}
+			}
+			m.mu.Unlock()
+
+			replyMsg := NewReadReplyM(chunkhandle, locations, "")
+			err5 := writeMsg(replyMsg, conn)
+			if err5 != nil {
+				conn.Close()
+				return // need error handling here
+			}
+		case RARequestM:
+			filename := msg.Name
+
+			m.mu.Lock()
+			// ensure file exist
+			f, ok := m.fileMap[filename]
+			if !ok {
+				m.mu.Unlock()
+				writeMsg(&Message{Type: RAReplyM, Err: FileNotFound}, conn)
+				continue
+			}
+
+			var newChunks []string
+			lastFull := msg.ChunkFull && len(f.chunkhandlelist) > 0 && f.chunkhandlelist[len(f.chunkhandlelist)-1].chunkhandle == msg.ChunkHandle
+			if len(f.chunkhandlelist) == 0 || lastFull {
+				_, addrs, err := m.allocateChunkLocked(f)
+				if err != nil {
+					m.mu.Unlock()
+					writeMsg(&Message{Type: RAReplyM, Err: err.Error()}, conn)
+					continue
+				}
+				newChunks = addrs
+			}
+
+			lastChunk := len(m.fileMap[filename].chunkhandlelist)
+			lastChunkMetaData := &f.chunkhandlelist[lastChunk-1]
+			chunkHandle := lastChunkMetaData.chunkhandle
+
+			// keep track of stil alive replica
+			var alive []string
+			for _, a := range []string{lastChunkMetaData.cs1, lastChunkMetaData.cs2, lastChunkMetaData.cs3} {
+				if _, ok := m.chunkServers[a]; ok {
+					alive = append(alive, a)
+				}
+			}
+
+			// granting new lease
+			grantNew := false
+			if lastChunkMetaData.primary == "" || time.Now().After(lastChunkMetaData.leaseTime) {
+				if len(alive) == 0 {
+					m.mu.Unlock()
+					writeMsg(&Message{Type: RAReplyM, Err: "no live replica"}, conn)
+					continue
+				}
+				newPrimary := alive[0]
+				for _, a := range alive {
+					if a == lastChunkMetaData.primary {
+						newPrimary = a
+					}
+				}
+				lastChunkMetaData.version++
+				lastChunkMetaData.primary = newPrimary
+				lastChunkMetaData.leaseTime = time.Now().Add(leaseDuration + leaseMargin)
+				grantNew = true
+			}
+
+			// CSAddr：idx0=primary idx1 2 = secondary
+			primary := lastChunkMetaData.primary
+			version := lastChunkMetaData.version
+			CSAddr := []string{primary}
+			for _, a := range alive {
+				if a != primary {
+					CSAddr = append(CSAddr, a)
+				}
+			}
+			m.mu.Unlock()
+
+			for _, a := range newChunks {
+				m.sendToCS(a, NewCreateChunk(chunkHandle))
+			}
+			if grantNew {
+				for _, a := range CSAddr {
+					m.sendToCS(a, NewBroadcastLease(CSAddr, chunkHandle, version))
+				}
+			}
+
+			replyMsg := NewRAReplyM(CSAddr, chunkHandle)
+			err6 := writeMsg(replyMsg, conn)
+			if err6 != nil {
+				conn.Close()
+				return // need error handling here
+			}
+
+		default:
+			writeMsg(&Message{Type: msg.Type, Err: "unknown request"}, conn)
+		}
 	}
 }
 
