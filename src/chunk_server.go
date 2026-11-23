@@ -301,7 +301,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		n := len(msg.Data)
 		if n > chunkSize {
 			cs.mu.Unlock()
-			writeMsg(NewRAAck("RecordTooLarge"), conn)
+			writeMsg(NewRAAck(RecordTooLarge), conn)
 			conn.Close()
 			return
 		}
