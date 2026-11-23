@@ -110,44 +110,47 @@ func (m *master) handleconnection(conn net.Conn) {
 		conn.Close()
 		return
 	}
-
 	switch msg.Type {
 	case ClientJoin:
 		go m.handleClient(conn, reader)
 	case CSJoin:
-		//client needs host too, not just port: take host from this connection
-		host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
-		if err != nil {
-			conn.Close()
-			return
-		}
-		addr := net.JoinHostPort(host, strconv.Itoa(msg.Port))
-		m.mu.Lock()
-		m.chunkServers[addr] = &chunkServerMetadata{addr: addr, conn: conn}
-		m.mu.Unlock()
-
-		for {
-			conn.SetReadDeadline(time.Now().Add(heartbeatTimeout))
-			payload, err := reader.ReadBytes('\n')
-			if err != nil {
-				//timeout or connection closed: treat this chunkserver as crashed
-				m.mu.Lock()
-				delete(m.chunkServers, addr)
-				m.mu.Unlock()
-				conn.Close()
-				return
-			}
-			var msg Message
-			err3 := json.Unmarshal(payload, &msg)
-			if err3 != nil {
-				continue
-			}
-			// receive HB from cs
-			// empty because we don't have record append
-		}
+		go m.handleCS(conn, reader, msg.Port)
 	default:
 		conn.Close() //not chunkserver or client (improper req msg?)
 		return
+	}
+}
+
+func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
+	//client needs host too, not just port: take host from this connection
+	host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
+	if err != nil {
+		conn.Close()
+		return
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	m.mu.Lock()
+	m.chunkServers[addr] = &chunkServerMetadata{addr: addr, conn: conn}
+	m.mu.Unlock()
+
+	for {
+		conn.SetReadDeadline(time.Now().Add(heartbeatTimeout))
+		payload, err := reader.ReadBytes('\n')
+		if err != nil {
+			//timeout or connection closed: treat this chunkserver as crashed
+			m.mu.Lock()
+			delete(m.chunkServers, addr)
+			m.mu.Unlock()
+			conn.Close()
+			return
+		}
+		var msg Message
+		err3 := json.Unmarshal(payload, &msg)
+		if err3 != nil {
+			continue
+		}
+		// receive HB from cs
+		// empty because we don't have record append
 	}
 }
 
