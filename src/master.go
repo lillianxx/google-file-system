@@ -30,13 +30,14 @@ type master struct {
 	ln              net.Listener
 	fileMap         map[string]*file                //map[file name/path] --> file info
 	chunkServers    map[string]*chunkServerMetadata //map["host:port"] --> chunkserver info
+	chunkHandleMap 	map[uint64]*chunkhandleStruct
 	nextChunkHandle uint64 // used for distributing chunks to chunkservers
 }
 
 type file struct {
 	name            string
 	size            uint64 // update whenever we append sth to the file
-	chunkhandlelist []chunkhandleStruct // map from each chunk identifier to 3 chunk servers
+	chunkhandlelist []*chunkhandleStruct // map from each chunk identifier to 3 chunk servers
 }
 
 type chunkhandleStruct struct {
@@ -50,11 +51,13 @@ type chunkhandleStruct struct {
 }
 
 type chunkServerMetadata struct {
-	// port int
-	addr string //"host:port" that clients dial
-	chunkHandleListCS []uint64 // keep track of all existing chunkhandles in this cs (for HB)
-	conn net.Conn
 	mu sync.Mutex
+	addr string //"host:port" that clients dial
+	conn net.Conn
+	//chunkHandleListCS []uint64 // keep track of all existing chunkhandles in this cs (for HB)
+	chunkHandleMapCS map[uint64]*chunkhandleStruct
+	CSchunkHandleList map[uint64]int //map of chunk handles the chunk server has sent through last heartbeat, chunkhandle -> version number map
+	stopHeartbeats chan bool	//close channel when we stop sending heartbeats
 }
 
 // create new master
@@ -63,6 +66,7 @@ func newMaster(port int) (*master, error) {
 	master := &master{}
 	master.fileMap = make(map[string]*file)
 	master.chunkServers = make(map[string]*chunkServerMetadata)
+	master.chunkHandleMap = make(map[uint64]*chunkhandleStruct)
 	master.nextChunkHandle = 0
 
 	//start listening
@@ -91,8 +95,6 @@ func (m *master) listen(ln net.Listener) {
 // goroutine for each client/chunkserver that connects
 // returns when error or other party disconnects
 // first read checks if connecting party is client or chunkserver
-// if client: wait for requests and respond
-// if chunkserver: store the metadata needed for it? idk
 func (m *master) handleconnection(conn net.Conn) {
 	//create reader, parse first message and decides if it's a client or chunkserver
 	reader := bufio.NewReader(conn)
@@ -130,8 +132,16 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	m.mu.Lock()
-	m.chunkServers[addr] = &chunkServerMetadata{addr: addr, conn: conn}
+	cs := &chunkServerMetadata{
+		addr: addr, 
+		conn: conn,
+		chunkHandleMapCS: make(map[uint64]*chunkhandleStruct),
+		CSchunkHandleList: make(map[uint64]int),
+		stopHeartbeats: make(chan bool),
+	}
+	m.chunkServers[addr] = cs
 	m.mu.Unlock()
+	go m.sendHeartbeats(conn, cs)
 
 	for {
 		conn.SetReadDeadline(time.Now().Add(heartbeatTimeout))
@@ -141,16 +151,55 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 			m.mu.Lock()
 			delete(m.chunkServers, addr)
 			m.mu.Unlock()
+			close(cs.stopHeartbeats)
 			conn.Close()
 			return
 		}
 		var msg Message
 		err3 := json.Unmarshal(payload, &msg)
-		if err3 != nil {
+		if err3 != nil || msg.Type != HB{
 			continue
 		}
+
 		// receive HB from cs
-		// empty because we don't have record append
+		cs.mu.Lock()
+		receivedlist := msg.ChunkHandleList
+		for _, chunkHandle := range receivedlist { //change to include version number
+			cs.CSchunkHandleList[chunkHandle] = 1
+		}
+		cs.mu.Unlock()
+	}
+}
+
+func (m *master) sendHeartbeats(conn net.Conn, cs *chunkServerMetadata) {
+	ticker := time.NewTicker(heartbeatInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-cs.stopHeartbeats:
+			return
+		case <-ticker.C:
+			var chunkHandleList []uint64
+
+			cs.mu.Lock()
+			//get all deleted chunkHandles, reset list
+			for chunkHandle, version := range cs.CSchunkHandleList{
+				_ = (version)
+				_, ok := cs.chunkHandleMapCS[chunkHandle]
+				if !ok { //check version number too fix when messaage.go is fixed
+					chunkHandleList = append(chunkHandleList, chunkHandle)
+				}
+			}
+			clear(cs.CSchunkHandleList) 
+
+			msg := NewHB(chunkHandleList, "")
+			err1 := writeMsg(msg, cs.conn)
+			if err1 != nil {
+				cs.mu.Unlock()
+				continue
+			}
+			cs.mu.Unlock()
+		}
 	}
 }
 
@@ -181,7 +230,7 @@ func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 				m.fileMap[msg.Name] = &file{
 					name:            msg.Name,
 					size:            0,
-					chunkhandlelist: make([]chunkhandleStruct, 0),
+					chunkhandlelist: make([]*chunkhandleStruct, 0),
 				}
 				returnMsg = NewCreate(msg.Name, "")
 			} else {
@@ -192,9 +241,35 @@ func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 		case Delete:
 			var returnMsg *Message
 			m.mu.Lock()
-			_, ok := m.fileMap[msg.Name]
+			//delete everything
+			f, ok := m.fileMap[msg.Name]
+			if ok{
+				for _, chunkhandle := range f.chunkhandlelist {
+					delete(m.chunkHandleMap, chunkhandle.chunkhandle)
+					cs1, ok1 := m.chunkServers[chunkhandle.cs1]
+					cs2, ok2 := m.chunkServers[chunkhandle.cs2]
+					cs3, ok3 := m.chunkServers[chunkhandle.cs3]
+					if ok1 {
+						cs1.mu.Lock()
+						delete(cs1.chunkHandleMapCS, chunkhandle.chunkhandle)
+						cs1.mu.Unlock()
+					}
+					if ok2 {
+						cs2.mu.Lock()
+						delete(cs2.chunkHandleMapCS, chunkhandle.chunkhandle)
+						cs2.mu.Unlock()
+					}
+					if ok3 {
+						cs3.mu.Lock()
+						delete(cs3.chunkHandleMapCS, chunkhandle.chunkhandle)
+						cs3.mu.Unlock()
+					}
+				}
+			}
 			delete(m.fileMap, msg.Name)
 			m.mu.Unlock()
+
+			//write return msg
 			if ok {
 				returnMsg = NewDelete(msg.Name, "")
 			} else {
@@ -213,26 +288,26 @@ func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 				returnMsg = NewOpen(msg.Name, FileNotFound)
 			}
 			writeMsg(returnMsg, conn)
-
 		case ReadRequestM:
 			// i am going to use the write Msg in message.go
 			fileName := msg.Name
 			chunkIdx := msg.ChunkIndex
 			m.mu.Lock()
+
+			//check if file is in filemap/valid chunk index
 			file, ok := m.fileMap[fileName]
 			if !ok {
 				m.mu.Unlock()
 				writeMsg(NewReadReplyM(0, nil, FileNotFound), conn)
 				continue
 			}
-
 			if chunkIdx < 0 || chunkIdx >= len(file.chunkhandlelist) {
 				m.mu.Unlock()
 				writeMsg(NewReadReplyM(0, nil, IndexOutOfRange), conn)
 				continue
 			}
-			chunkhandle := file.chunkhandlelist[chunkIdx].chunkhandle
 
+			chunkhandle := file.chunkhandlelist[chunkIdx].chunkhandle
 			cs1 := file.chunkhandlelist[chunkIdx].cs1
 			cs2 := file.chunkhandlelist[chunkIdx].cs2
 			cs3 := file.chunkhandlelist[chunkIdx].cs3
@@ -277,7 +352,7 @@ func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 			}
 
 			lastChunk := len(m.fileMap[filename].chunkhandlelist)
-			lastChunkMetaData := &f.chunkhandlelist[lastChunk-1]
+			lastChunkMetaData := f.chunkhandlelist[lastChunk-1]
 			chunkHandle := lastChunkMetaData.chunkhandle
 
 			// keep track of stil alive replica
@@ -369,7 +444,7 @@ func (m *master) allocateChunkLocked(f *file) (uint64, []string, error) {
 			break
 		}
 	}
-	if len(addrs) == 0 {
+	if len(addrs) == 0 { //check that it's 3? not just 0??
 		return 0, nil, errors.New("no chunkservers available")
 	}
 
@@ -379,13 +454,25 @@ func (m *master) allocateChunkLocked(f *file) (uint64, []string, error) {
 
 	slots := make([]string, 3)
 	copy(slots, addrs)
-	f.chunkhandlelist = append(f.chunkhandlelist, chunkhandleStruct{
+
+	//add to file metadata
+	newChunkHandleStruct := &chunkhandleStruct{
 		chunkhandle: handle,
 		cs1:         slots[0],
 		cs2:         slots[1],
 		cs3:         slots[2],
 		// placeholder for lease
-	})
+	}
+	f.chunkhandlelist = append(f.chunkhandlelist, newChunkHandleStruct)
 
+	//add to chunkserver metadata
+	for _, addr := range addrs {
+		csmetadata := m.chunkServers[addr]
+		csmetadata.mu.Lock()
+		csmetadata.chunkHandleMapCS[handle] = newChunkHandleStruct
+		csmetadata.mu.Unlock()
+	}
+
+	m.chunkHandleMap[handle] = newChunkHandleStruct
 	return handle, addrs, nil
 }

@@ -16,18 +16,19 @@ const (
 	Open // client->master
 	HB // cs <-> master
 	CreateChunk // master -> cs
+	
 	ReadRequestM // client -> master
 	ReadReplyM // master -> client
 	ReadRequestCS // client -> cs
 	ReadReplyCS // cs -> client
 
-	RARequestM
-	RAReplyM
-	RAUnicast
-	RAMulticast
-	RAAck
-	BroadcastLease
-	RenewLease
+	RARequestM	// client -> master
+	RAReplyM	// master -> client
+	RAUnicast	// client -> cs
+	RAMulticast	//cs -> cs
+	RAAck		//cs -> cs
+	BroadcastLease	//master -> cs
+	RenewLease		//cs -> master
 )
 
 const (
