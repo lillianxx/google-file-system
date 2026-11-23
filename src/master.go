@@ -161,10 +161,14 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 		}
 
 		// receive HB from cs
-		cs.mu.Lock()
 		receivedlist := msg.ChunkHandleList
-		for _, chunkHandle := range receivedlist { //change to include version number
-			cs.CSchunkHandleList[chunkHandle] = 1
+		versionlist := msg.VersionList
+		if len(versionlist) != len(receivedlist){ //bad heartbeat
+			continue
+		}
+		cs.mu.Lock()
+		for idx := 0; idx < len(receivedlist); idx++ {
+			cs.CSchunkHandleList[receivedlist[idx]] = versionlist[idx]
 		}
 		cs.mu.Unlock()
 	}
@@ -178,20 +182,21 @@ func (m *master) sendHeartbeats(conn net.Conn, cs *chunkServerMetadata) {
 		case <-cs.stopHeartbeats:
 			return
 		case <-ticker.C:
-			var chunkHandleList []uint64
+			var chunkHandleList []uint64 //list to reply to chunkserver
 
+			m.mu.Lock()
 			cs.mu.Lock()
 			//get all deleted chunkHandles, reset list
 			for chunkHandle, version := range cs.CSchunkHandleList{
-				_ = (version)
-				_, ok := cs.chunkHandleMapCS[chunkHandle]
-				if !ok { //check version number too fix when messaage.go is fixed
+				csStruct, ok := cs.chunkHandleMapCS[chunkHandle]
+				if !ok || csStruct.version != version {
 					chunkHandleList = append(chunkHandleList, chunkHandle)
 				}
 			}
 			clear(cs.CSchunkHandleList) 
+			m.mu.Unlock()
 
-			msg := NewHB(chunkHandleList, "")
+			msg := NewHB(chunkHandleList, nil, "")
 			err1 := writeMsg(msg, cs.conn)
 			if err1 != nil {
 				cs.mu.Unlock()
@@ -474,4 +479,14 @@ func (m *master) allocateChunkLocked(f *file) (uint64, []string, error) {
 
 	m.chunkHandleMap[handle] = newChunkHandleStruct
 	return handle, addrs, nil
+}
+
+func (m *master) reassignChunk(chunkHandle int, n int) {
+	var addrs []string
+	for addr := range m.chunkServers {
+		addrs = append(addrs, addr)
+		if len(addrs) == n {
+			break
+		}
+	}
 }

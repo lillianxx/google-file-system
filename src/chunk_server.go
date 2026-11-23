@@ -164,14 +164,16 @@ func (cs *chunkServer) heartbeat() {
 		case <-ticker.C:
 			// make the chunk handle list out of the struct
 			var chunkHandleList []uint64
+			var versionList []int
 
 			cs.mu.Lock()
 			for chunkHandle := range cs.offsetMap{
 				chunkHandleList = append(chunkHandleList, chunkHandle)
+				versionList = append(versionList, cs.disk[chunkHandle].version)
 			}
 			cs.mu.Unlock()
 
-			msg := NewHB(chunkHandleList, "")
+			msg := NewHB(chunkHandleList, versionList, "")
 			err1 := writeMsg(msg, cs.conn)
 			if err1 != nil {
 				continue
