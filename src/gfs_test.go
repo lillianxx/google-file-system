@@ -453,8 +453,8 @@ func plantFile(t *testing.T, m *master, css []*chunkServer, path string, data []
 		m.mu.Lock()
 		handle := m.nextChunkHandle
 		m.nextChunkHandle++
-		f.chunkhandlelist = append(f.chunkhandlelist, chunkhandleStruct{
-			chunkhandle: handle, cs1: addrs[0], cs2: addrs[1], cs3: addrs[2],
+		f.chunkhandlelist = append(f.chunkhandlelist, &chunkhandleStruct{
+    		chunkhandle: handle, cs1: addrs[0], cs2: addrs[1], cs3: addrs[2],
 		})
 		f.size += uint64(len(piece))
 		m.mu.Unlock()
@@ -776,7 +776,7 @@ func chunkMeta(t *testing.T, m *master, path string, idx int) chunkhandleStruct 
 	if !ok || idx >= len(f.chunkhandlelist) {
 		t.Fatalf("master has no chunk %d for %s", idx, path)
 	}
-	return f.chunkhandlelist[idx]
+	return *f.chunkhandlelist[idx]
 }
  
 func numChunks(m *master, path string) int {
@@ -1094,3 +1094,693 @@ func TestAppendSecondaryCrash(t *testing.T) {
 	mustRead(t, c, "f", 0, 100, []byte("beforeafter"))
 }
  
+// ---------------------------------------------------------------------------
+// Extra helpers
+// ---------------------------------------------------------------------------
+
+// tagged returns an n-byte record that starts with tag and is padded with '.'.
+func tagged(tag string, n int) []byte {
+	b := bytes.Repeat([]byte{'.'}, n)
+	copy(b, tag)
+	return b
+}
+
+// within fails the test if f does not return in d. f must not call t.Fatal.
+func within(t *testing.T, d time.Duration, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("timed out after %v: %s", d, what)
+	}
+}
+
+func replicaSet(meta chunkhandleStruct) []string {
+	var out []string
+	for _, a := range []string{meta.cs1, meta.cs2, meta.cs3} {
+		if a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// csAddrs maps the address the master knows to each chunkserver. Call it
+// before crashing anything (masterAddrOf waits for registration).
+func csAddrs(t *testing.T, m *master, css []*chunkServer) map[string]*chunkServer {
+	t.Helper()
+	out := make(map[string]*chunkServer)
+	for _, cs := range css {
+		out[masterAddrOf(t, m, cs)] = cs
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// Chunkserver crash: reassignment and churn
+// ---------------------------------------------------------------------------
+
+// When a replica's chunkserver dies and a spare exists, the master moves the
+// chunk to the spare, the spare actually receives the data, and the data is
+// still readable after every original replica is gone.
+func TestReassignAfterChunkServerCrash(t *testing.T) {
+	m, addr := startMaster(t)
+	css := startChunkServers(t, addr, 4)
+	byAddr := csAddrs(t, m, css)
+	c := newTestClient(t, addr)
+	mustOK(t, c.Create("f"), "create")
+	mustOK(t, c.Open("f"), "open")
+	want := []byte("replicate me")
+	mustOK(t, appendRetry(t, c, "f", want), "append")
+
+	meta := chunkMeta(t, m, "f", 0)
+	orig := replicaSet(meta)
+	if len(orig) != 3 {
+		t.Fatalf("chunk has %d replicas, want 3", len(orig))
+	}
+	var victim string
+	for _, a := range orig {
+		if a != meta.primary {
+			victim = a
+			break
+		}
+	}
+	byAddr[victim].stopCS()
+
+	var fresh string
+	eventually(t, 4*heartbeatTimeout, "chunk to be moved off the dead chunkserver", func() bool {
+		now := replicaSet(chunkMeta(t, m, "f", 0))
+		if contains(now, victim) {
+			return false
+		}
+		for _, a := range now {
+			if !contains(orig, a) {
+				fresh = a
+			}
+		}
+		return fresh != ""
+	})
+
+	eventually(t, 2*time.Second, "new replica to receive a copy of the chunk", func() bool {
+		return bytes.Equal(chunkContent(byAddr[fresh], meta.chunkhandle), want)
+	})
+
+	cl := c.(*client)
+	mustOK(t, writeMsg(NewReadRequestM("f", 0), cl.conn), "request locations")
+	reply, err := readMsg(cl.reader)
+	mustOK(t, err, "read locations")
+	if len(reply.ChunkLocations) != 3 {
+		t.Fatalf("master returns %d locations after reassignment, want 3: %v",
+			len(reply.ChunkLocations), reply.ChunkLocations)
+	}
+
+	// Kill the other two original replicas: only the copy is left.
+	for _, a := range orig {
+		if a != victim {
+			byAddr[a].stopCS()
+		}
+	}
+	eventually(t, 4*heartbeatTimeout, "master to see only the new replica", func() bool {
+		return numChunkServers(m) == 1
+	})
+	mustRead(t, c, "f", 0, 100, want)
+}
+
+// Regression test for "concurrent map iteration and map write": chunkservers
+// crash and join while appends allocate chunks and leases. Run with -race.
+func TestChunkServerChurnDoesNotCrashMaster(t *testing.T) {
+	setLease(t, 300*time.Millisecond, 100*time.Millisecond)
+	m, addr, css, c := appendCluster(t, 5, "f")
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			c.RecordAppend("f", []byte(fmt.Sprintf("[%d]", i))) // errors are fine during churn
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+
+	for i := 0; i < 2; i++ {
+		css[i].stopCS()
+		startChunkServers(t, addr, 1)
+		time.Sleep(heartbeatTimeout / 2)
+	}
+	time.Sleep(2 * heartbeatTimeout)
+	close(stop)
+	within(t, 10*time.Second, "background appender to stop", wg.Wait)
+
+	eventually(t, 4*heartbeatTimeout, "master to see 5 chunkservers again", func() bool {
+		return numChunkServers(m) == 5
+	})
+	mustOK(t, appendRetry(t, c, "f", []byte("final")), "append after churn")
+}
+
+func TestChunkServerRejoinAfterCrash(t *testing.T) {
+	m, addr := startMaster(t)
+	css := startChunkServers(t, addr, 3)
+	eventually(t, time.Second, "registration", func() bool { return numChunkServers(m) == 3 })
+
+	css[0].stopCS()
+	eventually(t, 4*heartbeatTimeout, "crash detected", func() bool { return numChunkServers(m) == 2 })
+
+	startChunkServers(t, addr, 1)
+	eventually(t, time.Second, "replacement to register", func() bool { return numChunkServers(m) == 3 })
+}
+
+// Two of three replicas die and the master notices both: it must hand out the
+// one remaining location, and reads keep working.
+func TestMultipleChunkServerCrashes(t *testing.T) {
+	m, addr := startMaster(t)
+	css := startChunkServers(t, addr, 3)
+	data := testData(chunkSize + 100)
+	plantFile(t, m, css, "f", data)
+	c := openedClient(t, addr, "f")
+
+	css[0].stopCS()
+	css[1].stopCS()
+	eventually(t, 4*heartbeatTimeout, "master to drop both", func() bool { return numChunkServers(m) == 1 })
+	mustRead(t, c, "f", 0, len(data), data)
+
+	cl := c.(*client)
+	mustOK(t, writeMsg(NewReadRequestM("f", 0), cl.conn), "request locations")
+	reply, err := readMsg(cl.reader)
+	mustOK(t, err, "read locations")
+	if len(reply.ChunkLocations) != 1 {
+		t.Fatalf("master returned %d locations, want 1: %v", len(reply.ChunkLocations), reply.ChunkLocations)
+	}
+}
+
+// Readers hammer the file while two replicas die, one after the other.
+func TestReadsSurviveCrashMidway(t *testing.T) {
+	m, addr := startMaster(t)
+	css := startChunkServers(t, addr, 3)
+	data := testData(3*chunkSize + 123)
+	plantFile(t, m, css, "f", data)
+
+	const n = 6
+	clients := make([]Client, n)
+	for i := range clients {
+		clients[i] = openedClient(t, addr, "f")
+	}
+	end := time.Now().Add(600 * time.Millisecond)
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for time.Now().Before(end) {
+				got, err := clients[i].Read("f", 0, len(data))
+				if err != nil {
+					errs <- fmt.Errorf("client %d: %v", i, err)
+					return
+				}
+				if !bytes.Equal(got, data) {
+					errs <- fmt.Errorf("client %d: wrong data%s", i, firstDiff(got, data))
+					return
+				}
+			}
+		}(i)
+	}
+	time.Sleep(100 * time.Millisecond)
+	css[0].stopCS()
+	time.Sleep(200 * time.Millisecond)
+	css[1].stopCS()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// RecordAppend: boundaries and degraded clusters
+// ---------------------------------------------------------------------------
+
+// A record of exactly chunkSize fits an empty chunk, and a record that exactly
+// fills the remaining space stays in the same chunk.
+func TestAppendExactBoundaries(t *testing.T) {
+	m, _, css, c := appendCluster(t, 3, "f")
+
+	mustOK(t, appendRetry(t, c, "f", record(chunkSize, 'a')), "append exactly one chunk")
+	if got := numChunks(m, "f"); got != 1 {
+		t.Fatalf("%d chunks after a chunkSize record, want 1", got)
+	}
+	mustOK(t, appendRetry(t, c, "f", []byte("b")), "append that must open chunk 2")
+	if got := numChunks(m, "f"); got != 2 {
+		t.Fatalf("%d chunks, want 2", got)
+	}
+	mustOK(t, appendRetry(t, c, "f", record(chunkSize-1, 'c')), "append that exactly fills chunk 2")
+	if got := numChunks(m, "f"); got != 2 {
+		t.Fatalf("%d chunks, want 2 (record exactly fit)", got)
+	}
+	mustOK(t, appendRetry(t, c, "f", []byte("d")), "append that must open chunk 3")
+	if got := numChunks(m, "f"); got != 3 {
+		t.Fatalf("%d chunks, want 3", got)
+	}
+
+	all, err := c.Read("f", 0, 10*chunkSize)
+	mustOK(t, err, "read all")
+	if all[0] != 'a' || all[chunkSize-1] != 'a' || all[chunkSize] != 'b' ||
+		all[chunkSize+1] != 'c' || all[2*chunkSize-1] != 'c' || all[2*chunkSize] != 'd' {
+		t.Fatalf("records are not at the expected chunk-aligned offsets")
+	}
+	h := chunkMeta(t, m, "f", 0).chunkhandle
+	for i, cs := range css {
+		if got := len(chunkContent(cs, h)); got != chunkSize {
+			t.Fatalf("replica %d chunk 0 has size %d, want %d", i, got, chunkSize)
+		}
+	}
+}
+
+// The cluster can have fewer than three chunkservers; appends still work and
+// every existing replica holds identical data.
+func TestAppendWithFewerThanThreeChunkservers(t *testing.T) {
+	for _, n := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d_chunkservers", n), func(t *testing.T) {
+			m, _, css, c := appendCluster(t, n, "f")
+			var want []byte
+			for _, r := range []string{"one ", "two ", "three"} {
+				mustOK(t, appendRetry(t, c, "f", []byte(r)), "append "+r)
+				want = append(want, r...)
+			}
+			mustRead(t, c, "f", 0, 1000, want)
+			h := chunkMeta(t, m, "f", 0).chunkhandle
+			for i, cs := range css {
+				if got := chunkContent(cs, h); !bytes.Equal(got, want) {
+					t.Fatalf("replica %d holds %q, want %q", i, got, want)
+				}
+			}
+		})
+	}
+}
+
+// With no chunkservers an append must fail promptly, not hang, and succeed
+// once chunkservers join.
+func TestAppendNoChunkServersThenJoin(t *testing.T) {
+	m, addr := startMaster(t)
+	c := newTestClient(t, addr)
+	mustOK(t, c.Create("f"), "create")
+	mustOK(t, c.Open("f"), "open")
+
+	var err error
+	within(t, 3*time.Second, "append with no chunkservers to return", func() {
+		err = c.RecordAppend("f", []byte("early"))
+	})
+	mustFail(t, err, "append with no chunkservers")
+
+	startChunkServers(t, addr, 3)
+	eventually(t, time.Second, "registration", func() bool { return numChunkServers(m) == 3 })
+	mustOK(t, appendRetry(t, c, "f", []byte("late")), "append after chunkservers joined")
+	mustRead(t, c, "f", 0, 100, []byte("late"))
+}
+
+// All replicas dead: append fails (it must not hang or report success).
+func TestAppendAllReplicasDown(t *testing.T) {
+	setLease(t, 300*time.Millisecond, 100*time.Millisecond)
+	m, _, css, c := appendCluster(t, 3, "f")
+	mustOK(t, appendRetry(t, c, "f", []byte("x")), "append")
+
+	for _, cs := range css {
+		cs.stopCS()
+	}
+	eventually(t, 4*heartbeatTimeout, "master to drop all chunkservers", func() bool {
+		return numChunkServers(m) == 0
+	})
+	var err error
+	within(t, 10*time.Second, "append with every replica down to return", func() {
+		err = appendRetry(t, c, "f", []byte("y"))
+	})
+	mustFail(t, err, "append with every replica down")
+}
+
+func TestAppendAfterDeleteFails(t *testing.T) {
+	_, addr, _, c := appendCluster(t, 3, "f")
+	mustOK(t, appendRetry(t, c, "f", []byte("a")), "append")
+	other := newTestClient(t, addr)
+	mustOK(t, other.Delete("f"), "delete by another client")
+
+	err := c.RecordAppend("f", []byte("b"))
+	mustFail(t, err, "append to a file another client deleted")
+	if errors.Is(err, ErrRetry) {
+		t.Fatalf("append to a deleted file returned ErrRetry; retrying can never succeed")
+	}
+}
+
+func TestAppendVisibleToOtherClient(t *testing.T) {
+	_, addr, _, w := appendCluster(t, 3, "f")
+	rd := openedClient(t, addr, "f")
+	mustOK(t, appendRetry(t, w, "f", []byte("shared ")), "append 1")
+	mustOK(t, appendRetry(t, w, "f", []byte("data")), "append 2")
+	mustRead(t, rd, "f", 0, 100, []byte("shared data"))
+}
+
+// ---------------------------------------------------------------------------
+// RecordAppend: concurrency across chunks and files
+// ---------------------------------------------------------------------------
+
+// Many clients append enough to span several chunks. Every record must be
+// whole inside one chunk, replicas must be identical, and each chunk's lease
+// must have been granted exactly once (no double grants under contention).
+func TestConcurrentAppendsAcrossChunks(t *testing.T) {
+	m, addr, css, _ := appendCluster(t, 3, "f")
+	const clients, perClient, recSize = 6, 8, 1500
+	rec := func(i, j int) []byte { return tagged(fmt.Sprintf("[c%d-%d]", i, j), recSize) }
+
+	cls := make([]Client, clients)
+	for i := range cls {
+		cls[i] = openedClient(t, addr, "f")
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, clients*perClient)
+	for i := 0; i < clients; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < perClient; j++ {
+				if err := appendRetry(t, cls[i], "f", rec(i, j)); err != nil {
+					errs <- fmt.Errorf("client %d append %d: %v", i, j, err)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	n := numChunks(m, "f")
+	if n < 2 {
+		t.Fatalf("expected the appends to span several chunks, got %d", n)
+	}
+	content := make([][]byte, n)
+	for idx := 0; idx < n; idx++ {
+		meta := chunkMeta(t, m, "f", idx)
+		if meta.version != 1 {
+			t.Fatalf("chunk %d lease version is %d, want 1 (granted exactly once)", idx, meta.version)
+		}
+		content[idx] = chunkContent(css[0], meta.chunkhandle)
+		for i := 1; i < len(css); i++ {
+			if got := chunkContent(css[i], meta.chunkhandle); !bytes.Equal(got, content[idx]) {
+				t.Fatalf("chunk %d: replica %d differs from replica 0%s", idx, i, firstDiff(got, content[idx]))
+			}
+		}
+	}
+	for i := 0; i < clients; i++ {
+		for j := 0; j < perClient; j++ {
+			found := false
+			for _, ch := range content {
+				if bytes.Contains(ch, rec(i, j)) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("record [c%d-%d] is missing or split across a chunk boundary", i, j)
+			}
+		}
+	}
+}
+
+// Each chunk gets its own lease: a primary from its own replica set, version 1.
+func TestEachChunkHasOwnLease(t *testing.T) {
+	m, _, _, c := appendCluster(t, 3, "f")
+	for i := 0; i < 4; i++ { // 6000-byte records: one per chunk
+		mustOK(t, appendRetry(t, c, "f", record(6000, byte('a'+i))), fmt.Sprintf("append %d", i))
+	}
+	if got := numChunks(m, "f"); got != 4 {
+		t.Fatalf("%d chunks, want 4", got)
+	}
+	seen := map[uint64]bool{}
+	for idx := 0; idx < 4; idx++ {
+		meta := chunkMeta(t, m, "f", idx)
+		if !contains(replicaSet(meta), meta.primary) {
+			t.Fatalf("chunk %d primary %q is not one of its replicas %v", idx, meta.primary, replicaSet(meta))
+		}
+		if meta.version != 1 {
+			t.Fatalf("chunk %d version %d, want 1", idx, meta.version)
+		}
+		if seen[meta.chunkhandle] {
+			t.Fatalf("chunk handle %d used twice", meta.chunkhandle)
+		}
+		seen[meta.chunkhandle] = true
+	}
+}
+
+// Different files appended concurrently stay separate and keep per-client order.
+func TestAppendsToDifferentFiles(t *testing.T) {
+	m, addr := startMaster(t)
+	startChunkServers(t, addr, 3)
+	eventually(t, time.Second, "registration", func() bool { return numChunkServers(m) == 3 })
+
+	const files, perFile = 4, 10
+	cls := make([]Client, files)
+	want := make([][]byte, files)
+	for i := range cls {
+		cls[i] = newTestClient(t, addr)
+		name := fmt.Sprintf("file%d", i)
+		mustOK(t, cls[i].Create(name), "create "+name)
+		mustOK(t, cls[i].Open(name), "open "+name)
+		for j := 0; j < perFile; j++ {
+			want[i] = append(want[i], []byte(fmt.Sprintf("[f%d-%d]", i, j))...)
+		}
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, files)
+	for i := 0; i < files; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < perFile; j++ {
+				rec := []byte(fmt.Sprintf("[f%d-%d]", i, j))
+				if err := appendRetry(t, cls[i], fmt.Sprintf("file%d", i), rec); err != nil {
+					errs <- fmt.Errorf("file%d append %d: %v", i, j, err)
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	for i := range cls {
+		mustRead(t, cls[i], fmt.Sprintf("file%d", i), 0, 10000, want[i])
+	}
+}
+
+// While one client appends, another client's reads must only ever see a
+// prefix of what is being written (never garbage or a hole).
+func TestReadDuringAppends(t *testing.T) {
+	_, addr, _, w := appendCluster(t, 3, "f")
+	rd := openedClient(t, addr, "f")
+
+	const total = 50
+	recs := make([][]byte, total)
+	var full []byte
+	for j := range recs {
+		recs[j] = []byte(fmt.Sprintf("<%03d>", j))
+		full = append(full, recs[j]...)
+	}
+	done := make(chan error, 1)
+	go func() {
+		for _, r := range recs {
+			if err := appendRetry(t, w, "f", r); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+
+	for finished := false; !finished; {
+		select {
+		case err := <-done:
+			mustOK(t, err, "background appends")
+			finished = true
+		default:
+			got, _ := rd.Read("f", 0, len(full)+100)
+			if !bytes.HasPrefix(full, got) {
+				t.Fatalf("read %q, which is not a prefix of the appended data", got)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	mustRead(t, rd, "f", 0, 1000, full)
+}
+
+// A secondary dies. Even before the master re-broadcasts replica lists, once
+// the old lease expires a new lease excludes the dead server and appends work.
+func TestAppendSecondaryCrashRecoversAfterLease(t *testing.T) {
+	setLease(t, 300*time.Millisecond, 100*time.Millisecond)
+	m, _, css, c := appendCluster(t, 3, "f")
+	mustOK(t, appendRetry(t, c, "f", []byte("before")), "append before crash")
+
+	meta := chunkMeta(t, m, "f", 0)
+	var secondary string
+	for _, a := range replicaSet(meta) {
+		if a != meta.primary {
+			secondary = a
+			break
+		}
+	}
+	csByAddr(t, m, css, secondary).stopCS()
+	eventually(t, 4*heartbeatTimeout, "crash detected", func() bool { return numChunkServers(m) == 2 })
+
+	time.Sleep(leaseDuration + leaseMargin + 100*time.Millisecond)
+	mustOK(t, appendRetry(t, c, "f", []byte("after")), "append after lease expiry")
+	mustRead(t, c, "f", 0, 100, []byte("beforeafter"))
+}
+
+// ---------------------------------------------------------------------------
+// Delete / garbage collection
+// ---------------------------------------------------------------------------
+
+func TestDeleteThenRecreateIsEmpty(t *testing.T) {
+	m, _, _, c := appendCluster(t, 3, "f")
+	mustOK(t, appendRetry(t, c, "f", []byte("old data")), "append")
+	h := chunkMeta(t, m, "f", 0).chunkhandle
+
+	mustOK(t, c.Delete("f"), "delete")
+	m.mu.Lock()
+	_, still := m.chunkHandleMap[h]
+	m.mu.Unlock()
+	if still {
+		t.Fatalf("master still tracks chunk %d after its file was deleted", h)
+	}
+
+	mustOK(t, c.Create("f"), "re-create")
+	mustOK(t, c.Open("f"), "open")
+	if got, _ := c.Read("f", 0, 100); len(got) != 0 {
+		t.Fatalf("re-created file has %d bytes, want 0", len(got))
+	}
+	mustOK(t, appendRetry(t, c, "f", []byte("new")), "append to re-created file")
+	mustRead(t, c, "f", 0, 100, []byte("new"))
+}
+
+// Final sprint: chunkservers learn through heartbeats that a chunk is gone.
+func TestDeleteGarbageCollectsChunks(t *testing.T) {
+	t.Skip("enable once garbage collection is implemented")
+	m, _, css, c := appendCluster(t, 3, "f")
+	mustOK(t, appendRetry(t, c, "f", []byte("doomed")), "append")
+	h := chunkMeta(t, m, "f", 0).chunkhandle
+	mustOK(t, c.Delete("f"), "delete")
+
+	eventually(t, 2*time.Second, "chunkservers to drop the deleted chunk", func() bool {
+		for _, cs := range css {
+			if chunkContent(cs, h) != nil {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Clients and master robustness
+// ---------------------------------------------------------------------------
+
+// A crashed client can reconnect as a new client and reopen its files; the
+// open-file limit belongs to the client, not the file.
+func TestClientCrashReconnect(t *testing.T) {
+	_, addr := startMaster(t)
+	c1 := newTestClient(t, addr)
+	for i := 0; i < maxOpenFiles; i++ {
+		name := fmt.Sprintf("f%d", i)
+		mustOK(t, c1.Create(name), "create "+name)
+		mustOK(t, c1.Open(name), "open "+name)
+	}
+	c1.(*client).conn.Close() // crash
+
+	c2 := newTestClient(t, addr)
+	for i := 0; i < maxOpenFiles; i++ {
+		name := fmt.Sprintf("f%d", i)
+		mustOK(t, c2.Open(name), "reopen "+name)
+	}
+	mustOK(t, c2.Create("new"), "master still serves new requests")
+}
+
+// One client closing a file must not close it for another client.
+func TestCloseIsPerClient(t *testing.T) {
+	m, addr := startMaster(t)
+	css := startChunkServers(t, addr, 3)
+	data := testData(100)
+	plantFile(t, m, css, "f", data)
+	c1 := openedClient(t, addr, "f")
+	c2 := openedClient(t, addr, "f")
+
+	mustOK(t, c1.Close("f"), "c1 close")
+	mustRead(t, c2, "f", 0, 100, data)
+}
+
+// Garbage, a wrong first message, and a half-written message must not take the
+// master down or poison later clients.
+func TestMasterSurvivesGarbageConnections(t *testing.T) {
+	_, addr := startMaster(t)
+
+	conn, err := dial(addr)
+	mustOK(t, err, "dial")
+	conn.Write([]byte("this is not json\n"))
+	conn.Close()
+
+	conn, err = dial(addr)
+	mustOK(t, err, "dial")
+	conn.Write([]byte(`{"Type":`)) // cut off mid-message
+	conn.Close()
+
+	conn, err = dial(addr)
+	mustOK(t, err, "dial")
+	defer conn.Close()
+	mustOK(t, writeMsg(&Message{Type: Create, Name: "x"}, conn), "write wrong first message")
+	conn.SetReadDeadline(time.Now().Add(time.Second))
+	if reply, err := readMsg(bufio.NewReader(conn)); err == nil && reply.Err == "" {
+		t.Fatalf("master accepted a request from a connection that never joined")
+	}
+
+	c := newTestClient(t, addr)
+	mustOK(t, c.Create("still-alive"), "create after garbage connections")
+}
+
+// Odd read arguments must not panic the client or return data.
+func TestReadInvalidArgs(t *testing.T) {
+	m, addr := startMaster(t)
+	css := startChunkServers(t, addr, 3)
+	plantFile(t, m, css, "f", testData(100))
+	c := openedClient(t, addr, "f")
+
+	try := func(name string, off, n int) {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("%s panicked: %v", name, r)
+			}
+		}()
+		got, err := c.Read("f", off, n)
+		if err == nil && len(got) != 0 {
+			t.Fatalf("%s returned %d bytes, want an error or no data", name, len(got))
+		}
+	}
+	try("negative offset", -1, 10)
+	try("negative length", 0, -5)
+	try("zero length", 0, 0)
+}

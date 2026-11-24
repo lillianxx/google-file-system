@@ -152,10 +152,14 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 			m.mu.Unlock()
 			close(cs.stopHeartbeats)
 			cs.mu.Lock()
-			for handle, handlestruct := range cs.chunkHandleMapCS {
-				m.reassignChunk(handle, handlestruct, cs.addr)
+			handles := make(map[uint64]*chunkhandleStruct, len(cs.chunkHandleMapCS))
+			for h, hs := range cs.chunkHandleMapCS {
+				handles[h] = hs
 			}
 			cs.mu.Unlock()
+			for handle, handlestruct := range handles {
+				m.reassignChunk(handle, handlestruct, cs.addr)
+			}
 			conn.Close()
 			return
 		}
@@ -501,6 +505,7 @@ func (m *master) reassignChunk(handle uint64, handlestruct *chunkhandleStruct, a
 		}
 	}
 
+	m.mu.Lock()
 	var newaddr string
 	for addr := range m.chunkServers {
 		if addr != handlestruct.cs1 && addr != handlestruct.cs2 && addr != handlestruct.cs3 {
@@ -508,11 +513,15 @@ func (m *master) reassignChunk(handle uint64, handlestruct *chunkhandleStruct, a
 			break
 		}
 	}
-	if newaddr == "" { //idk no available chunk servers
+	var csmetadata *chunkServerMetadata
+	if newaddr != "" {
+		csmetadata = m.chunkServers[newaddr]
+	}
+	m.mu.Unlock()
+	if csmetadata == nil { //idk no available chunk servers
 		return
 	}
 
-	csmetadata := m.chunkServers[newaddr]
 	csmetadata.mu.Lock()
 	csmetadata.chunkHandleMapCS[handle] = handlestruct
 	csmetadata.mu.Unlock()
