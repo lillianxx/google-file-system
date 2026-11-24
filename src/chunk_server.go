@@ -150,6 +150,23 @@ func (cs *chunkServer) listenMaster(){
 
 			chunk.version = msg.VersionNum
 			cs.mu.Unlock()
+		case ReassignChunk:
+			cs.mu.Lock()
+			rqaddr := msg.RqFrom
+
+			//make a request to rqaddr
+			conn, err := net.DialTimeout("tcp", rqaddr, 500*time.Millisecond)
+			if err != nil {
+				continue //fix
+			}
+			conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
+			msg := NewRequestChunk(msg.ChunkHandle)
+			err = writeMsg(msg, conn)
+			if err != nil{
+				//womp idk
+			}
+			go cs.handleClient(conn)
+			cs.mu.Unlock()
 		}
 	}
 }
@@ -322,6 +339,40 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		cs.mu.Unlock()
 		writeMsg(NewRAAck(""), conn)
 		conn.Close()
+	case RequestChunk: //send chunk to requesting chunkserver
+		cs.mu.Lock()
+		handle := msg.ChunkHandle
+		offset, ok := cs.offsetMap[handle]
+		if !ok {
+			//send back an err msg probably
+			conn.Close()
+			cs.mu.Unlock()
+			return
+		}
+		chunk := cs.disk[offset]
+		msg := NewGiveChunk(handle, chunk.content[:chunk.size], chunk.version, chunk.size) //might be 1 off
+		err2 := writeMsg(msg, conn)
+		if err2 != nil {
+			conn.Close()
+			cs.mu.Unlock()
+			return
+		}
+		cs.mu.Unlock()
+		conn.Close()
+	case GiveChunk: //got chunk from another chunkserver
+		cs.mu.Lock()
+		handle := msg.ChunkHandle
+		offset, ok := cs.offsetMap[handle]
+		if !ok {
+			offset = len(cs.disk)
+			cs.disk = append(cs.disk, chunk{})
+			cs.offsetMap[msg.ChunkHandle] = offset
+		}
+		chunk := &cs.disk[offset]
+		copy(chunk.content[:], msg.Data)
+		chunk.version = msg.VersionNum
+		chunk.size = msg.Length
+		cs.mu.Unlock()
 	}
 }
 

@@ -151,6 +151,11 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 			delete(m.chunkServers, addr)
 			m.mu.Unlock()
 			close(cs.stopHeartbeats)
+			cs.mu.Lock()
+			for handle, handlestruct := range cs.chunkHandleMapCS {
+				m.reassignChunk(handle, handlestruct, cs.addr)
+			}
+			cs.mu.Unlock()
 			conn.Close()
 			return
 		}
@@ -481,12 +486,41 @@ func (m *master) allocateChunkLocked(f *file) (uint64, []string, error) {
 	return handle, addrs, nil
 }
 
-func (m *master) reassignChunk(chunkHandle int, n int) {
-	var addrs []string
+func (m *master) reassignChunk(handle uint64, handlestruct *chunkhandleStruct, addr string) {
+	replaced := &handlestruct.cs1 
+	rqFrom := handlestruct.cs2
+	//sorry
+	if *replaced != addr {
+		replaced = &handlestruct.cs2
+		rqFrom = handlestruct.cs1
+		if *replaced != addr {
+			replaced = &handlestruct.cs3
+			if *replaced != addr {
+				return
+			}
+		}
+	}
+
+	var newaddr string
 	for addr := range m.chunkServers {
-		addrs = append(addrs, addr)
-		if len(addrs) == n {
+		if addr != handlestruct.cs1 && addr != handlestruct.cs2 && addr != handlestruct.cs3 {
+			newaddr = addr
 			break
 		}
 	}
+	if newaddr == "" { //idk no available chunk servers
+		return
+	}
+
+	csmetadata := m.chunkServers[newaddr]
+	csmetadata.mu.Lock()
+	csmetadata.chunkHandleMapCS[handle] = handlestruct
+	csmetadata.mu.Unlock()
+	*replaced = newaddr
+	msg := NewReassignChunk(rqFrom, handle)
+	err := m.sendToCS(newaddr, msg)
+	if err != nil {
+		return
+	}
+	return
 }

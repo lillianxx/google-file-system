@@ -29,6 +29,10 @@ const (
 	RAAck		//cs -> cs
 	BroadcastLease	//master -> cs
 	RenewLease		//cs -> master
+
+	ReassignChunk 	//master -> cs
+	RequestChunk 	//cs -> cs
+	GiveChunk		//cs -> cs
 )
 
 const (
@@ -45,15 +49,16 @@ type Message struct {
 	ChunkHandleList []uint64 // hb
 	VersionList		[]int // hb
 	ChunkIndex      int      // readrequestM
-	ChunkHandle     uint64   // createchunk, readreplyM read readrequestCS, RAReplyM, uni/multicast, lease
+	ChunkHandle     uint64   // createchunk, readreplyM read readrequestCS, RAReplyM, uni/multicast, lease, reassignChunk, requestChunk
 	Offset          int      // readrequestCS this is the offset inside the chunk
-	Length          int      // readrequestCS
-	Data            []byte   // length is equal to length field (readreplyCS)
+	Length          int      // readrequestCS, giveChunk
+	Data            []byte   // length is equal to length field (readreplyCS), giveChunk
 	ChunkLocations  []string // readreplyM
 	CSAddr			[]string // RAReply, braodcastLease
 	Pad				bool	 // RAMulticast
-	VersionNum		int		 // broadcastLease
-	ChunkFull bool // RARequestM when this chunk if full ask for a new one
+	VersionNum		int		 // broadcastLease, giveChunk
+	ChunkFull 		bool // RARequestM when this chunk if full ask for a new one
+	RqFrom 			string //reassignChunk
 	Err             string   // for create delete open hb replies RAAck
 }
 
@@ -196,6 +201,31 @@ func NewRenewLease(chunkHandle uint64) *Message {
 	return &Message{
 		Type: RenewLease,
 		ChunkHandle: chunkHandle,
+	}
+}
+
+func NewReassignChunk(rqfrom string, chunkHandle uint64) *Message {
+	return &Message{
+		Type: ReassignChunk,
+		RqFrom: rqfrom,
+		ChunkHandle: chunkHandle,
+	}
+}
+
+func NewRequestChunk(chunkHandle uint64) *Message {
+	return &Message{
+		Type: RequestChunk,
+		ChunkHandle: chunkHandle,
+	}
+}
+
+func NewGiveChunk(handle uint64, data []byte, versionNum int, size int) *Message {
+	return &Message{
+		Type: GiveChunk,
+		ChunkHandle: handle,
+		Data: data,
+		VersionNum: versionNum,
+		Length: size,
 	}
 }
 
