@@ -6,7 +6,7 @@ Use this template for both sprint summaries. For each sprint, commit a single su
 |---|---|
 | **Partner 1** | Alexandra Yin, jianyuy |
 | **Partner 2** | Lillian Xia, lillianx |
-| **Commit summarized** | The commit is for sprint 2, tf idk |
+| **Commit summarized** | The commit is for sprint 2, we have finished all the details we listed in our sprint 2 goals including a bit from the final goal.|
 
 ## 1. Sprint goals and status
 
@@ -41,7 +41,8 @@ We added tests for recordAppend, lease, and chunkserver crashes/reassigning data
 ## 4. Performance evaluation (Goal 2)
 
 *Which metrics do you measure, and which parameters do you vary (for example load, cluster size, or fault rate)? What is the status of your benchmark code? For Sprint 2, include preliminary results as a small table or graph. Also tell us how to run the benchmarks.*
-We measure the speed of reading and writing to files in bytes
+we measure the read throughput and the maximum/ average delay per read operation. The append throughput and the maximum/average delay per append operation. The operation recovery time after a chunkserver fails. And the last, overhead of metadata, calculated by metadata/all data. We change the reading and appending size of each operation to gain a comperhensive overview of the performance for our gfs. The number of concurrent reading clients also varies in our benchmark evaluation. We test on different lease expiry time as well. 
+
 ## 5. Demonstration application (Goal 3)
 
 *What is its status? Which features of your component will it show, and how will it show fault tolerance during your presentation? It is fine if this has not started at Sprint 1.*
