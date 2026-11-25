@@ -42,6 +42,9 @@ We added tests for recordAppend, lease, and chunkserver crashes/reassigning data
 
 *Which metrics do you measure, and which parameters do you vary (for example load, cluster size, or fault rate)? What is the status of your benchmark code? For Sprint 2, include preliminary results as a small table or graph. Also tell us how to run the benchmarks.*
 we measure the read throughput and the maximum/ average delay per read operation. The append throughput and the maximum/average delay per append operation. The operation recovery time after a chunkserver fails. And the last, overhead of metadata, calculated by metadata/all data. We change the reading and appending size of each operation to gain a comperhensive overview of the performance for our gfs. The number of concurrent reading clients also varies in our benchmark evaluation. We test on different lease expiry time as well. 
+![Read performance](bench_out/read.png)
+![Append performance](bench_out/append.png)
+![Recovery times](bench_out/recovery.png)
 
 ## 5. Demonstration application (Goal 3)
 
@@ -64,9 +67,10 @@ We have not started our demo application, features it will show include create/d
 | **Goal** | **Owner** |
 |---|---|
 |Write interface for demo|Alexandra & Lillian|
-|Calculate benchmarks|---|
-|Edge test cases|---|
-|Create presentation|---|
+|Calculate benchmarks|Did in sprint 2|
+|Edge test cases|Lillian|
+|Create presentation|Alexandra|
+If time runs short, we will skip creating extra edge test cases
 
 
 ## 8. Risks and questions for course staff

@@ -1,0 +1,93 @@
+goos: linux
+goarch: amd64
+pkg: github.com/cmu440/src
+cpu: 13th Gen Intel(R) Core(TM) i7-1355U
+BenchmarkRead/size=100B-12                   	       3	    190205 ns/op	   0.53 MB/s	       192.0 p50-us	       208.0 p99-us
+BenchmarkRead/size=100B-12                   	       3	    495832 ns/op	   0.20 MB/s	       494.0 p50-us	       734.0 p99-us
+BenchmarkRead/size=100B-12                   	       3	    380490 ns/op	   0.26 MB/s	       397.0 p50-us	       442.0 p99-us
+BenchmarkRead/size=1000B-12                  	       3	    224895 ns/op	   4.45 MB/s	       206.0 p50-us	       286.0 p99-us
+BenchmarkRead/size=1000B-12                  	       3	    457735 ns/op	   2.18 MB/s	       460.0 p50-us	       463.0 p99-us
+BenchmarkRead/size=1000B-12                  	       3	    269985 ns/op	   3.70 MB/s	       283.0 p50-us	       299.0 p99-us
+BenchmarkRead/size=10000B-12                 	       3	    645432 ns/op	  15.49 MB/s	       660.0 p50-us	       690.0 p99-us
+BenchmarkRead/size=10000B-12                 	       3	    892781 ns/op	  11.20 MB/s	       672.0 p50-us	      1434 p99-us
+BenchmarkRead/size=10000B-12                 	       3	    961737 ns/op	  10.40 MB/s	       906.0 p50-us	      1119 p99-us
+BenchmarkRead/size=40000B-12                 	       3	   9856823 ns/op	   4.06 MB/s	      9617 p50-us	     11104 p99-us
+BenchmarkRead/size=40000B-12                 	       3	   3210285 ns/op	  12.46 MB/s	      3418 p50-us	      4191 p99-us
+BenchmarkRead/size=40000B-12                 	       3	   2377677 ns/op	  16.82 MB/s	      2050 p50-us	      3325 p99-us
+BenchmarkReadParallel/clients=1-12           	       3	   1114875 ns/op	   8.97 MB/s
+BenchmarkReadParallel/clients=1-12           	       3	    654934 ns/op	  15.27 MB/s
+BenchmarkReadParallel/clients=1-12           	       3	   1185659 ns/op	   8.43 MB/s
+BenchmarkReadParallel/clients=2-12           	       3	    724217 ns/op	  13.81 MB/s
+BenchmarkReadParallel/clients=2-12           	       3	    358264 ns/op	  27.91 MB/s
+BenchmarkReadParallel/clients=2-12           	       3	   1974344 ns/op	   5.06 MB/s
+BenchmarkReadParallel/clients=4-12           	       3	   1857320 ns/op	   5.38 MB/s
+BenchmarkReadParallel/clients=4-12           	       3	    627315 ns/op	  15.94 MB/s
+BenchmarkReadParallel/clients=4-12           	       3	    631501 ns/op	  15.84 MB/s
+BenchmarkReadParallel/clients=8-12           	       3	   1183460 ns/op	   8.45 MB/s
+BenchmarkReadParallel/clients=8-12           	       3	    515704 ns/op	  19.39 MB/s
+BenchmarkReadParallel/clients=8-12           	       3	    688167 ns/op	  14.53 MB/s
+BenchmarkReadParallel/clients=16-12          	       3	    368811 ns/op	  27.11 MB/s
+BenchmarkReadParallel/clients=16-12          	       3	    657289 ns/op	  15.21 MB/s
+BenchmarkReadParallel/clients=16-12          	       3	    270956 ns/op	  36.91 MB/s
+BenchmarkAppend/size=10B-12                  	       3	    844174 ns/op	   0.01 MB/s	       914.0 p50-us	       936.0 p99-us
+BenchmarkAppend/size=10B-12                  	       3	    708470 ns/op	   0.01 MB/s	       712.0 p50-us	       838.0 p99-us
+BenchmarkAppend/size=10B-12                  	       3	   1183731 ns/op	   0.01 MB/s	       950.0 p50-us	      1759 p99-us
+BenchmarkAppend/size=100B-12                 	       3	    499189 ns/op	   0.20 MB/s	       480.0 p50-us	       596.0 p99-us
+BenchmarkAppend/size=100B-12                 	       3	   1111974 ns/op	   0.09 MB/s	      1140 p50-us	      1263 p99-us
+BenchmarkAppend/size=100B-12                 	       3	    996931 ns/op	   0.10 MB/s	       995.0 p50-us	      1051 p99-us
+BenchmarkAppend/size=1000B-12                	       3	   2105976 ns/op	   0.47 MB/s	      1397 p50-us	      3597 p99-us
+BenchmarkAppend/size=1000B-12                	       3	   2928628 ns/op	   0.34 MB/s	      2931 p50-us	      3144 p99-us
+BenchmarkAppend/size=1000B-12                	       3	   1153846 ns/op	   0.87 MB/s	      1112 p50-us	      1826 p99-us
+BenchmarkAppend/size=2500B-12                	       3	   3882894 ns/op	   0.64 MB/s	      3695 p50-us	      4859 p99-us
+BenchmarkAppend/size=2500B-12                	       3	    860279 ns/op	   2.91 MB/s	       894.0 p50-us	      1033 p99-us
+BenchmarkAppend/size=2500B-12                	       3	   2672253 ns/op	   0.94 MB/s	      2277 p50-us	      3779 p99-us
+BenchmarkAppendSameFile/clients=1-12         	       3	   1171573 ns/op	   0.09 MB/s
+BenchmarkAppendSameFile/clients=1-12         	       3	   1046630 ns/op	   0.10 MB/s
+BenchmarkAppendSameFile/clients=1-12         	       3	   2279326 ns/op	   0.04 MB/s
+BenchmarkAppendSameFile/clients=2-12         	       3	    684133 ns/op	   0.15 MB/s
+BenchmarkAppendSameFile/clients=2-12         	       3	   1541937 ns/op	   0.06 MB/s
+BenchmarkAppendSameFile/clients=2-12         	       3	    629208 ns/op	   0.16 MB/s
+BenchmarkAppendSameFile/clients=4-12         	       3	   1210758 ns/op	   0.08 MB/s
+BenchmarkAppendSameFile/clients=4-12         	       3	   1238710 ns/op	   0.08 MB/s
+BenchmarkAppendSameFile/clients=4-12         	       3	   2384377 ns/op	   0.04 MB/s
+BenchmarkAppendSameFile/clients=8-12         	       3	   1627293 ns/op	   0.06 MB/s
+BenchmarkAppendSameFile/clients=8-12         	       3	    542475 ns/op	   0.18 MB/s
+BenchmarkAppendSameFile/clients=8-12         	       3	   1612954 ns/op	   0.06 MB/s
+BenchmarkAppendDifferentFiles/clients=1-12   	       3	   2327505 ns/op	   0.04 MB/s
+BenchmarkAppendDifferentFiles/clients=1-12   	       3	   2893281 ns/op	   0.03 MB/s
+BenchmarkAppendDifferentFiles/clients=1-12   	       3	   3153458 ns/op	   0.03 MB/s
+BenchmarkAppendDifferentFiles/clients=2-12   	       3	   3704603 ns/op	   0.03 MB/s
+BenchmarkAppendDifferentFiles/clients=2-12   	       3	   3237695 ns/op	   0.03 MB/s
+BenchmarkAppendDifferentFiles/clients=2-12   	       3	   2176280 ns/op	   0.05 MB/s
+BenchmarkAppendDifferentFiles/clients=4-12   	       3	   2187964 ns/op	   0.05 MB/s
+BenchmarkAppendDifferentFiles/clients=4-12   	       3	    768422 ns/op	   0.13 MB/s
+BenchmarkAppendDifferentFiles/clients=4-12   	       3	    514794 ns/op	   0.19 MB/s
+BenchmarkAppendDifferentFiles/clients=8-12   	       3	    870636 ns/op	   0.11 MB/s
+BenchmarkAppendDifferentFiles/clients=8-12   	       3	   1603878 ns/op	   0.06 MB/s
+BenchmarkAppendDifferentFiles/clients=8-12   	       3	   2321373 ns/op	   0.04 MB/s
+BenchmarkRecoveryDetectHungChunkserver-12    	       3	 503337572 ns/op	       500.4 recovery-ms
+BenchmarkRecoveryDetectHungChunkserver-12    	       3	 503283860 ns/op	       500.7 recovery-ms
+BenchmarkRecoveryDetectHungChunkserver-12    	       3	 502620920 ns/op	       500.1 recovery-ms
+BenchmarkRecoveryReadAfterReplicaCrash-12    	       3	  14700534 ns/op	         1.110 recovery-ms
+BenchmarkRecoveryReadAfterReplicaCrash-12    	       3	   9199119 ns/op	         0.6563 recovery-ms
+BenchmarkRecoveryReadAfterReplicaCrash-12    	       3	   9924948 ns/op	         0.7287 recovery-ms
+BenchmarkRecoveryAppendPrimaryCrash/lease=100ms-12         	       3	 134170772 ns/op	       109.0 recovery-ms
+BenchmarkRecoveryAppendPrimaryCrash/lease=100ms-12         	       3	 117117138 ns/op	       109.8 recovery-ms
+BenchmarkRecoveryAppendPrimaryCrash/lease=100ms-12         	       3	 118261486 ns/op	       110.6 recovery-ms
+BenchmarkRecoveryAppendPrimaryCrash/lease=300ms-12         	       3	 338027759 ns/op	       329.4 recovery-ms
+BenchmarkRecoveryAppendPrimaryCrash/lease=300ms-12         	       3	 335574585 ns/op	       330.8 recovery-ms
+BenchmarkRecoveryAppendPrimaryCrash/lease=300ms-12         	       3	 337623036 ns/op	       329.9 recovery-ms
+BenchmarkRecoveryAppendPrimaryCrash/lease=1s-12            	       3	1107227397 ns/op	      1099 recovery-ms
+BenchmarkRecoveryAppendPrimaryCrash/lease=1s-12            	       3	1107477085 ns/op	      1100 recovery-ms
+BenchmarkRecoveryAppendPrimaryCrash/lease=1s-12            	       3	1107053566 ns/op	      1100 recovery-ms
+BenchmarkRecoveryAppendSecondaryCrash-12                   	       3	  10992704 ns/op	         3.369 recovery-ms
+BenchmarkRecoveryAppendSecondaryCrash-12                   	       3	  10537826 ns/op	         2.242 recovery-ms
+BenchmarkRecoveryAppendSecondaryCrash-12                   	       3	  10298146 ns/op	         2.331 recovery-ms
+BenchmarkRecoveryReReplication-12                          	       3	 220138463 ns/op	         2.881 recovery-ms
+BenchmarkRecoveryReReplication-12                          	       3	 214918904 ns/op	         2.420 recovery-ms
+BenchmarkRecoveryReReplication-12                          	       3	 216548695 ns/op	         1.699 recovery-ms
+BenchmarkMetadataSize-12                                   	       3	 490221931 ns/op	   3000000 data-bytes	     15266 meta-bytes	       152.7 meta-bytes/chunk	         0.5089 meta/data-%
+BenchmarkMetadataSize-12                                   	       3	 281585842 ns/op	   3000000 data-bytes	     15266 meta-bytes	       152.7 meta-bytes/chunk	         0.5089 meta/data-%
+BenchmarkMetadataSize-12                                   	       3	 330300502 ns/op	   3000000 data-bytes	     15266 meta-bytes	       152.7 meta-bytes/chunk	         0.5089 meta/data-%
+PASS
+ok  	github.com/cmu440/src	88.313s
