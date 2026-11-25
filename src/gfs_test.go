@@ -453,9 +453,18 @@ func plantFile(t *testing.T, m *master, css []*chunkServer, path string, data []
 		m.mu.Lock()
 		handle := m.nextChunkHandle
 		m.nextChunkHandle++
-		f.chunkhandlelist = append(f.chunkhandlelist, &chunkhandleStruct{
-    		chunkhandle: handle, cs1: addrs[0], cs2: addrs[1], cs3: addrs[2],
-		})
+		ch := &chunkhandleStruct{
+			chunkhandle: handle, cs1: addrs[0], cs2: addrs[1], cs3: addrs[2],
+		}
+		f.chunkhandlelist = append(f.chunkhandlelist, ch)
+		m.chunkHandleMap[handle] = ch
+		for _, a := range addrs {
+			if md, ok := m.chunkServers[a]; ok {
+				md.mu.Lock()
+				md.chunkHandleMapCS[handle] = ch
+				md.mu.Unlock()
+			}
+		}
 		f.size += uint64(len(piece))
 		m.mu.Unlock()
 
@@ -1070,7 +1079,6 @@ func TestAppendPrimaryCrashFailover(t *testing.T) {
 // If a secondary crashes, once the master notices, appends must succeed again
 // without waiting for the lease to expire.
 func TestAppendSecondaryCrash(t *testing.T) {
-	t.Skip("enable once the master re-broadcasts the replica list when a chunkserver dies (item 4)")
  
 	m, _, css, c := appendCluster(t, 3, "f")
 	mustOK(t, appendRetry(t, c, "f", []byte("before")), "append before crash")
@@ -1155,6 +1163,7 @@ func csAddrs(t *testing.T, m *master, css []*chunkServer) map[string]*chunkServe
 // chunk to the spare, the spare actually receives the data, and the data is
 // still readable after every original replica is gone.
 func TestReassignAfterChunkServerCrash(t *testing.T) {
+	setLease(t, 200*time.Millisecond, 50*time.Millisecond)
 	m, addr := startMaster(t)
 	css := startChunkServers(t, addr, 4)
 	byAddr := csAddrs(t, m, css)
@@ -1164,6 +1173,8 @@ func TestReassignAfterChunkServerCrash(t *testing.T) {
 	want := []byte("replicate me")
 	mustOK(t, appendRetry(t, c, "f", want), "append")
 
+	// wait for lease to expire
+	time.Sleep(leaseDuration + leaseMargin + 100*time.Millisecond)
 	meta := chunkMeta(t, m, "f", 0)
 	orig := replicaSet(meta)
 	if len(orig) != 3 {
