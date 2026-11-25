@@ -1,0 +1,78 @@
+===== BenchmarkRead$ =====
+goos: darwin
+goarch: arm64
+pkg: github.com/cmu440/src
+cpu: Apple M3 Pro
+BenchmarkRead/size=100B-11         	    2067	    323521 ns/op	   0.31 MB/s	       304.0 p50-us	       578.0 p99-us
+BenchmarkRead/size=1000B-11        	    1604	    542975 ns/op	   1.84 MB/s	       486.0 p50-us	      1088 p99-us
+BenchmarkRead/size=10000B-11       	     334	   1753748 ns/op	   5.70 MB/s	      1661 p50-us	      2620 p99-us
+BenchmarkRead/size=40000B-11       	     100	   5144512 ns/op	   7.78 MB/s	      5115 p50-us	      7052 p99-us
+PASS
+ok  	github.com/cmu440/src	14.597s
+===== BenchmarkReadParallel =====
+goos: darwin
+goarch: arm64
+pkg: github.com/cmu440/src
+cpu: Apple M3 Pro
+BenchmarkReadParallel/clients=1-11         	     910	    792018 ns/op	  12.63 MB/s
+BenchmarkReadParallel/clients=2-11         	     655	   1194749 ns/op	   8.37 MB/s
+BenchmarkReadParallel/clients=4-11         	     663	    963392 ns/op	  10.38 MB/s
+BenchmarkReadParallel/clients=8-11         	     670	    969735 ns/op	  10.31 MB/s
+BenchmarkReadParallel/clients=16-11        	     596	   1086173 ns/op	   9.21 MB/s
+PASS
+ok  	github.com/cmu440/src	27.365s
+===== BenchmarkAppend$ =====
+goos: darwin
+goarch: arm64
+pkg: github.com/cmu440/src
+cpu: Apple M3 Pro
+BenchmarkAppend/size=10B-11         	     792	    962575 ns/op	   0.01 MB/s	       821.0 p50-us	      1371 p99-us
+BenchmarkAppend/size=100B-11        	     693	    907352 ns/op	   0.11 MB/s	       864.0 p50-us	      1659 p99-us
+BenchmarkAppend/size=1000B-11       	     465	   1979260 ns/op	   0.51 MB/s	      1557 p50-us	      6766 p99-us
+BenchmarkAppend/size=2500B-11       	     201	   3077127 ns/op	   0.81 MB/s	      1947 p50-us	      7457 p99-us
+PASS
+ok  	github.com/cmu440/src	4.723s
+===== BenchmarkAppendSameFile =====
+goos: darwin
+goarch: arm64
+pkg: github.com/cmu440/src
+cpu: Apple M3 Pro
+BenchmarkAppendSameFile/clients=1-11         	     669	   1003634 ns/op	   0.10 MB/s
+BenchmarkAppendSameFile/clients=2-11         	     775	    805801 ns/op	   0.12 MB/s
+BenchmarkAppendSameFile/clients=4-11         	     763	    890297 ns/op	   0.11 MB/s
+BenchmarkAppendSameFile/clients=8-11         	     679	   1065081 ns/op	   0.09 MB/s
+PASS
+ok  	github.com/cmu440/src	3.806s
+===== BenchmarkAppendDifferentFiles =====
+goos: darwin
+goarch: arm64
+pkg: github.com/cmu440/src
+cpu: Apple M3 Pro
+BenchmarkAppendDifferentFiles/clients=1-11         	     795	    864820 ns/op	   0.12 MB/s
+BenchmarkAppendDifferentFiles/clients=2-11         	     828	    855137 ns/op	   0.12 MB/s
+BenchmarkAppendDifferentFiles/clients=4-11         	     788	    915151 ns/op	   0.11 MB/s
+BenchmarkAppendDifferentFiles/clients=8-11         	     634	    959239 ns/op	   0.10 MB/s
+PASS
+ok  	github.com/cmu440/src	3.850s
+===== Recovery =====
+goos: darwin
+goarch: arm64
+pkg: github.com/cmu440/src
+cpu: Apple M3 Pro
+BenchmarkRecoveryDetectHungChunkserver-11    	       1	 504452667 ns/op	       499.8 recovery-ms
+BenchmarkRecoveryReadAfterReplicaCrash-11    	      79	   7931209 ns/op	         0.4752 recovery-ms
+BenchmarkRecoveryAppendPrimaryCrash/lease=100ms-11         	       5	 122981208 ns/op	       111.0 recovery-ms
+BenchmarkRecoveryAppendPrimaryCrash/lease=300ms-11         	       2	 344931083 ns/op	       333.7 recovery-ms
+BenchmarkRecoveryAppendPrimaryCrash/lease=1s-11            	       1	1114398042 ns/op	      1098 recovery-ms
+BenchmarkRecoveryAppendSecondaryCrash-11                   	      81	   7999138 ns/op	         1.420 recovery-ms
+BenchmarkRecoveryReReplication-11                          	       3	 239695250 ns/op	         5.506 recovery-ms
+PASS
+ok  	github.com/cmu440/src	8.830s
+===== Metadata =====
+goos: darwin
+goarch: arm64
+pkg: github.com/cmu440/src
+cpu: Apple M3 Pro
+BenchmarkMetadataSize-11    	       1	 698086500 ns/op	   3000000 data-bytes	     15266 meta-bytes	       152.7 meta-bytes/chunk	         0.5089 meta/data-%
+PASS
+ok  	github.com/cmu440/src	0.925s
