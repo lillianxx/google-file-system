@@ -59,8 +59,8 @@ Andrew ID: lillianx
 
 ### 1. Did you use AI for this assignment?
 
-- [ ] Yes
-- [x] No
+- [x] Yes
+- [ ] No
 
 > If you answered No, skip to Section 6 (Certification).
 
@@ -68,15 +68,15 @@ Andrew ID: lillianx
 
 > Include the platform(s) (such as Claude.ai, Claude Code, Codex, Gemini, etc.), as well as the specific model(s) used (such as Claude Sonnet 4.6, GPT-4o, etc.)
 
-- **Platform:**
-- **Model:**
+- **Platform:** claude
+- **Model:** sonnet 5.5
 
 ### 3. Type of Use
 
 - [ ] Code autocompletion
-- [ ] Debugging assistance
+- [x] Debugging assistance
 - [ ] Agent-based code generation
-- [ ] Test case generation
+- [x] Test case generation
 - [ ] Documentation / comments
 - [ ] Conceptual explanation / brainstorming
 - [ ] Other (specify in Section 4)
@@ -84,7 +84,7 @@ Andrew ID: lillianx
 ### 4. Extent of Usage
 
 - [ ] None
-- [ ] < 25%
+- [x] < 25%
 - [ ] 25-50%
 - [ ] 50%-75%
 - [ ] > 75%
