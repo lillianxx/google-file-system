@@ -32,6 +32,9 @@ type master struct {
 	chunkServers    map[string]*chunkServerMetadata //map["host:port"] --> chunkserver info
 	chunkHandleMap 	map[uint64]*chunkhandleStruct
 	nextChunkHandle uint64 // used for distributing chunks to chunkservers
+
+	leaseDur time.Duration
+	leaseMargin time.Duration
 }
 
 type file struct {
@@ -67,6 +70,8 @@ func newMaster(port int) (*master, error) {
 	master.chunkServers = make(map[string]*chunkServerMetadata)
 	master.chunkHandleMap = make(map[uint64]*chunkhandleStruct)
 	master.nextChunkHandle = 0
+	master.leaseDur = leaseDuration
+	master.leaseMargin = leaseMargin
 
 	//start listening
 	var portstr = ":" + strconv.Itoa(port)
@@ -146,21 +151,53 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 		conn.SetReadDeadline(time.Now().Add(heartbeatTimeout))
 		payload, err := reader.ReadBytes('\n')
 		if err != nil {
-			//timeout or connection closed: treat this chunkserver as crashed
+			// //timeout or connection closed: treat this chunkserver as crashed
+			// m.mu.Lock()
+			// delete(m.chunkServers, addr)
+			// m.mu.Unlock()
+			// close(cs.stopHeartbeats)
+			// cs.mu.Lock()
+			// handles := make(map[uint64]*chunkhandleStruct, len(cs.chunkHandleMapCS))
+			// for h, hs := range cs.chunkHandleMapCS {
+			// 	handles[h] = hs
+			// }
+			// cs.mu.Unlock()
+			// for handle, handlestruct := range handles {
+			// 	m.reassignChunk(handle, handlestruct, cs.addr)
+			// }
+			// conn.Close()
+			// return
 			m.mu.Lock()
 			delete(m.chunkServers, addr)
-			m.mu.Unlock()
-			close(cs.stopHeartbeats)
 			cs.mu.Lock()
-			handles := make(map[uint64]*chunkhandleStruct, len(cs.chunkHandleMapCS))
-			for h, hs := range cs.chunkHandleMapCS {
-				handles[h] = hs
+			affected := make(map[uint64]*chunkhandleStruct, len(cs.chunkHandleMapCS))
+			for handle, handlestruct := range cs.chunkHandleMapCS {
+				affected[handle] = handlestruct
 			}
 			cs.mu.Unlock()
-			for handle, handlestruct := range handles {
-				m.reassignChunk(handle, handlestruct, cs.addr)
+			var copies []reassignJob
+			var leases []leaseJob
+			for handle, handlestruct := range affected {
+				if job, ok := m.reassignChunkLocked(handle, handlestruct, addr); ok {
+					copies = append(copies, job)
+				}
+				if job, ok := m.updateLeaseLocked(handlestruct, addr); ok {
+					leases = append(leases, job)
+				}
 			}
+			m.mu.Unlock()
+			close(cs.stopHeartbeats)
 			conn.Close()
+
+			// talk to cs after we unlock
+			for _, j := range leases {
+				for _, a := range j.csAddr {
+					m.sendToCS(a, NewBroadcastLease(j.csAddr, j.handle, j.version))
+				}
+			}
+			for _, j := range copies {
+				m.sendToCS(j.newAddr, NewReassignChunk(j.from, j.handle))
+			}
 			return
 		}
 		var msg Message
@@ -196,9 +233,9 @@ func (m *master) sendHeartbeats(conn net.Conn, cs *chunkServerMetadata) {
 			m.mu.Lock()
 			cs.mu.Lock()
 			//get all deleted chunkHandles, reset list
-			for chunkHandle, version := range cs.CSchunkHandleList{
-				csStruct, ok := cs.chunkHandleMapCS[chunkHandle]
-				if !ok || csStruct.version != version {
+			for chunkHandle := range cs.CSchunkHandleList{
+				_, ok := cs.chunkHandleMapCS[chunkHandle]
+				if !ok {
 					chunkHandleList = append(chunkHandleList, chunkHandle)
 				}
 			}
@@ -392,7 +429,7 @@ func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 				}
 				lastChunkMetaData.version++
 				lastChunkMetaData.primary = newPrimary
-				lastChunkMetaData.leaseTime = time.Now().Add(leaseDuration + leaseMargin)
+				lastChunkMetaData.leaseTime = time.Now().Add(m.leaseDur + m.leaseMargin)
 				grantNew = true
 			}
 
@@ -490,46 +527,121 @@ func (m *master) allocateChunkLocked(f *file) (uint64, []string, error) {
 	return handle, addrs, nil
 }
 
-func (m *master) reassignChunk(handle uint64, handlestruct *chunkhandleStruct, addr string) {
-	replaced := &handlestruct.cs1 
-	rqFrom := handlestruct.cs2
-	//sorry
-	if *replaced != addr {
-		replaced = &handlestruct.cs2
-		rqFrom = handlestruct.cs1
-		if *replaced != addr {
-			replaced = &handlestruct.cs3
-			if *replaced != addr {
-				return
-			}
-		}
+// func (m *master) reassignChunk(handle uint64, handlestruct *chunkhandleStruct, addr string) {
+// 	replaced := &handlestruct.cs1 
+// 	rqFrom := handlestruct.cs2
+// 	//sorry
+// 	if *replaced != addr {
+// 		replaced = &handlestruct.cs2
+// 		rqFrom = handlestruct.cs1
+// 		if *replaced != addr {
+// 			replaced = &handlestruct.cs3
+// 			if *replaced != addr {
+// 				return
+// 			}
+// 		}
+// 	}
+
+// 	m.mu.Lock()
+// 	var newaddr string
+// 	for addr := range m.chunkServers {
+// 		if addr != handlestruct.cs1 && addr != handlestruct.cs2 && addr != handlestruct.cs3 {
+// 			newaddr = addr
+// 			break
+// 		}
+// 	}
+// 	var csmetadata *chunkServerMetadata
+// 	if newaddr != "" {
+// 		csmetadata = m.chunkServers[newaddr]
+// 	}
+// 	m.mu.Unlock()
+// 	if csmetadata == nil { //idk no available chunk servers
+// 		return
+// 	}
+
+// 	csmetadata.mu.Lock()
+// 	csmetadata.chunkHandleMapCS[handle] = handlestruct
+// 	csmetadata.mu.Unlock()
+// 	*replaced = newaddr
+// 	msg := NewReassignChunk(rqFrom, handle)
+// 	err := m.sendToCS(newaddr, msg)
+// 	if err != nil {
+// 		return
+// 	}
+// 	return
+// }
+type reassignJob struct {
+	handle  uint64
+	newAddr string // assign copy to this cs
+	from    string // copy from this cs
+}
+
+type leaseJob struct {
+	handle  uint64
+	csAddr  []string
+	version int
+}
+
+func (m *master) reassignChunkLocked(handle uint64, hs *chunkhandleStruct, dead string) (reassignJob, bool) {
+	var slot *string
+	switch dead {
+	case hs.cs1:
+		slot = &hs.cs1
+	case hs.cs2:
+		slot = &hs.cs2
+	case hs.cs3:
+		slot = &hs.cs3
+	default:
+		return reassignJob{}, false
 	}
 
-	m.mu.Lock()
-	var newaddr string
-	for addr := range m.chunkServers {
-		if addr != handlestruct.cs1 && addr != handlestruct.cs2 && addr != handlestruct.cs3 {
-			newaddr = addr
+	if time.Now().Before(hs.leaseTime) {
+		*slot = ""
+		return reassignJob{}, false
+	}
+
+	// copy from an alive chunkserver
+	from := ""
+	for _, a := range []string{hs.cs1, hs.cs2, hs.cs3} {
+		if _, ok := m.chunkServers[a]; ok && a != dead {
+			from = a
 			break
 		}
 	}
-	var csmetadata *chunkServerMetadata
-	if newaddr != "" {
-		csmetadata = m.chunkServers[newaddr]
+	// copy to a cs that does not have the chunk 
+	newAddr := ""
+	for a := range m.chunkServers {
+		if a != hs.cs1 && a != hs.cs2 && a != hs.cs3 {
+			newAddr = a
+			break
+		}
 	}
-	m.mu.Unlock()
-	if csmetadata == nil { //idk no available chunk servers
-		return
+	if from == "" || newAddr == "" {
+		*slot = ""
+		return reassignJob{}, false
 	}
 
-	csmetadata.mu.Lock()
-	csmetadata.chunkHandleMapCS[handle] = handlestruct
-	csmetadata.mu.Unlock()
-	*replaced = newaddr
-	msg := NewReassignChunk(rqFrom, handle)
-	err := m.sendToCS(newaddr, msg)
-	if err != nil {
-		return
+	md := m.chunkServers[newAddr]
+	md.mu.Lock()
+	md.chunkHandleMapCS[handle] = hs
+	md.mu.Unlock()
+	*slot = newAddr
+	return reassignJob{handle: handle, newAddr: newAddr, from: from}, true
+}
+
+func (m *master) updateLeaseLocked(hs *chunkhandleStruct, dead string) (leaseJob, bool) {
+	if hs.primary == "" || hs.primary == dead || time.Now().After(hs.leaseTime) {
+		return leaseJob{}, false
 	}
-	return
+	if _, ok := m.chunkServers[hs.primary]; !ok {
+		return leaseJob{}, false
+	}
+	hs.leaseTime = time.Now().Add(m.leaseDur + m.leaseMargin)
+	csAddr := []string{hs.primary}
+	for _, a := range []string{hs.cs1, hs.cs2, hs.cs3} {
+		if _, ok := m.chunkServers[a]; ok && a != hs.primary {
+			csAddr = append(csAddr, a)
+		}
+	}
+	return leaseJob{handle: hs.chunkhandle, csAddr: csAddr, version: hs.version}, true
 }

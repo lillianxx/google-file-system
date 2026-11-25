@@ -25,6 +25,7 @@ type chunkServer struct {
 
 	offsetMap map[uint64]int // mapping chunkhandle to diskoffset
 	disk      []chunk        // slice of chunk
+	leaseDur time.Duration
 }
 
 type chunk struct {
@@ -40,6 +41,7 @@ func newChunkServer(hostport string, port int) (*chunkServer, error) {
 		done:      make(chan struct{}),
 		offsetMap: make(map[uint64]int),
 		disk:      make([]chunk, 0),
+		leaseDur: leaseDuration,
 	}
 
 	// open up listener
@@ -142,7 +144,7 @@ func (cs *chunkServer) listenMaster(){
 			}
 
 			if (port == cs.port){
-				chunk.leaseExpireTime = time.Now().Add(leaseDuration)
+				chunk.leaseExpireTime = time.Now().Add(cs.leaseDur)
 				chunk.secondaries = addrlist[1:]
 			} else{
 				chunk.leaseExpireTime = time.Time{}   // 不是 primary（如果以前是，现在也不是了）
@@ -151,7 +153,6 @@ func (cs *chunkServer) listenMaster(){
 			chunk.version = msg.VersionNum
 			cs.mu.Unlock()
 		case ReassignChunk:
-			cs.mu.Lock()
 			rqaddr := msg.RqFrom
 
 			//make a request to rqaddr
@@ -166,7 +167,6 @@ func (cs *chunkServer) listenMaster(){
 				//womp idk
 			}
 			go cs.handleClient(conn)
-			cs.mu.Unlock()
 		}
 	}
 }
@@ -184,9 +184,9 @@ func (cs *chunkServer) heartbeat() {
 			var versionList []int
 
 			cs.mu.Lock()
-			for chunkHandle := range cs.offsetMap{
+			for chunkHandle, offset := range cs.offsetMap{
 				chunkHandleList = append(chunkHandleList, chunkHandle)
-				versionList = append(versionList, cs.disk[chunkHandle].version)
+				versionList = append(versionList, cs.disk[offset].version)
 			}
 			cs.mu.Unlock()
 
@@ -314,10 +314,13 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		chunkhandle := msg.ChunkHandle
 		chunkoffset, ok := cs.offsetMap[chunkhandle]
 		if !ok {
-			cs.mu.Unlock()
-			writeMsg(NewRAAck("chunk not found"), conn)
-			conn.Close()
-			return
+			chunkoffset, ok := cs.offsetMap[chunkhandle]
+			if !ok {
+				// create this chunk instead of return error since primary have this chunk which indicate that we should also have this chunk
+				chunkoffset = len(cs.disk)
+				cs.disk = append(cs.disk, chunk{})
+				cs.offsetMap[chunkhandle] = chunkoffset
+			}
 		}
 		chunk := &cs.disk[chunkoffset]
 		

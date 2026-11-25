@@ -135,6 +135,10 @@ func (c *client) Read(path string, offset int, length int) ([]byte, error) {
 		return nil, errors.New("read fail file not open")
 	}
 
+	if offset < 0 || length < 0 {
+		return nil, errors.New("read fail: negative offset or length")
+	}
+
 	result := make([]byte, 0, length)
 	pos := offset
 	// send read request message to Master
