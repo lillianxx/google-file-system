@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"net"
+	"time"
 )
 
 type MsgType int
@@ -244,6 +245,7 @@ func writeMsg(msg *Message, conn net.Conn) error {
 		return err4
 	}
 	msgByte = append(msgByte, '\n')
+	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	_, err5 := conn.Write(msgByte)
 	if err5 != nil {
 		return err5

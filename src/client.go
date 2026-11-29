@@ -3,12 +3,8 @@ package main
 import (
 	"bufio"
 	"errors"
-	//"fmt"
 	"net"
-	//"strings"
-	//"strconv"
-	//"fmt"
-	// "encoding/json"
+	"time"
 )
 
 const (
@@ -21,23 +17,26 @@ var ErrRetry = errors.New("recordAppend: temporary failure, retry")
 type client struct {
 	conn    net.Conn // the conn and reader are designated to tcp connection to master
 	reader  *bufio.Reader
-	fileMap map[string]int //map[file name/path] --> ????? int is a placeholder
+	fileMap map[string]int //map[file name/path] --> version number
 	fullChunk map[string]uint64 // map from filename --> the chunk that primary claimed to be full
+	hostport string
+	dead bool
 }
 
 func NewClient(hostport string) (Client, error) {
 	client := &client{}
 	client.fileMap = make(map[string]int)
 	client.fullChunk = make(map[string]uint64)
+	client.hostport = hostport
 
 	//connect to master
 	addr, err := net.ResolveTCPAddr("tcp", hostport)
 	if err != nil {
-		return nil, errors.New("addr error?")
+		return nil, err
 	}
 	conn, err := net.DialTCP("tcp", nil, addr)
 	if err != nil {
-		return nil, errors.New("dial error?")
+		return nil, err
 	}
 	reader := bufio.NewReader(conn)
 	client.conn = conn
@@ -47,7 +46,8 @@ func NewClient(hostport string) (Client, error) {
 	msg := NewClientJoin()
 	err5 := writeMsg(msg, client.conn)
 	if err5 != nil {
-		return nil, errors.New("error")
+		conn.Close(); 
+		return nil, err5
 	}
 	return client, nil
 }
@@ -59,31 +59,20 @@ func (c *client) StopClient(hostport string, initialSeqNum int) (Client, error) 
 
 func (c *client) Create(path string) error {
 	msg := NewCreate(path, "")
-	err5 := writeMsg(msg, c.conn)
-	if err5 != nil {
-		return errors.New("create failed")
-	}
 
 	//check master response
-	m, err3 := readMsg(c.reader)
+	m, err3 := c.call(msg)
 	if err3 != nil || m.Type != Create || m.Err != "" {
 		return errors.New("create failed")
 	}
-
-	//if we call Create and it succeeds, do we assume the file is automatically open or no?
-	//im gonna assume no for now - it makes the logic for the open file limit a bit more annoying
 	return nil
 }
 
 func (c *client) Delete(path string) error {
 	msg := NewDelete(path, "")
-	err5 := writeMsg(msg, c.conn)
-	if err5 != nil {
-		return errors.New("delete failed")
-	}
 
 	//check master response
-	m, err3 := readMsg(c.reader)
+	m, err3 := c.call(msg)
 	if err3 != nil || m.Type != Delete || m.Err != "" {
 		return errors.New("delete failed")
 	}
@@ -105,13 +94,9 @@ func (c *client) Open(path string) error {
 	}
 
 	msg := NewOpen(path, "")
-	err5 := writeMsg(msg, c.conn)
-	if err5 != nil {
-		return errors.New("Open failed")
-	}
 
 	//check master response
-	m, err3 := readMsg(c.reader)
+	m, err3 := c.call(msg)
 	if err3 != nil || m.Type != Open || m.Err != "" {
 		return errors.New("Open failed")
 	}
@@ -152,13 +137,9 @@ func (c *client) Read(path string, offset int, length int) ([]byte, error) {
 		}
 
 		msgReadReq := NewReadRequestM(path, chunkIdx)
-		err1 := writeMsg(msgReadReq, c.conn)
-		if err1 != nil {
-			return nil, errors.New("read fail at err1")
-		}
 
 		// wait for the master to reply
-		msgReadReply, err2 := readMsg(c.reader)
+		msgReadReply, err2 := c.call(msgReadReq)
 		if err2 != nil || msgReadReply.Type != ReadReplyM {
 			return nil, errors.New("read fail at err2")
 		}
@@ -177,10 +158,8 @@ func (c *client) Read(path string, offset int, length int) ([]byte, error) {
 		finish := false
 		lastLen := 0
 		for _, location := range locations {
-			// how am i going to get the address for chunkserver?
-			connCS, err3 := net.Dial("tcp", location)
+			connCS, err3 := dialCS(location)
 			if err3 != nil {
-				// return nil, errors.New("read fail when connecting to CS err3")
 				continue
 			}
 
@@ -230,13 +209,8 @@ func (c *client) RecordAppend(path string, data []byte) error {
 		delete(c.fullChunk, path)
 	}
 
-	err1 := writeMsg(msg, c.conn)
-	if err1 != nil {
-		return errors.New("recordAppend fail at err1")
-	}
-
 	//Master reply
-	msgReply, err2 := readMsg(c.reader)
+	msgReply, err2 := c.call(msg)
 	if err2 != nil || msgReply.Type != RAReplyM {
 		return errors.New("recordAppend fail at err2")
 	}
@@ -247,8 +221,11 @@ func (c *client) RecordAppend(path string, data []byte) error {
 		return ErrRetry
 	}
 
+	if len(msgReply.CSAddr) == 0 {
+		return ErrRetry
+	}
 	primaryChunkServer := msgReply.CSAddr[0]
-	connCS, err3 := net.Dial("tcp", primaryChunkServer)
+	connCS, err3 := dialCS(primaryChunkServer)
 	if err3 != nil {
 		return ErrRetry
 	}
@@ -282,4 +259,45 @@ func (c *client) RecordAppend(path string, data []byte) error {
 		return ErrRetry
 	}
 
+}
+
+func (c *client) connect() error {
+	conn, err := net.DialTimeout("tcp", c.hostport, rpcTimeout)
+	if err != nil {
+		return err
+	}
+	if err := writeMsg(NewClientJoin(), conn); err != nil {
+		conn.Close()
+		return err
+	}
+	c.conn, c.reader, c.dead = conn, bufio.NewReader(conn), false
+	return nil
+}
+
+// call does one request/reply with the master; any error drops the connection.
+func (c *client) call(msg *Message) (*Message, error) {
+	if c.dead {
+		if err := c.connect(); err != nil {
+			return nil, err
+		}
+	}
+	c.conn.SetDeadline(time.Now().Add(rpcTimeout))
+	err := writeMsg(msg, c.conn)
+	var m *Message
+	if err == nil {
+		m, err = readMsg(c.reader)
+	}
+	if err != nil {
+		c.conn.Close()
+		c.dead = true
+	}
+	return m, err
+}
+
+func dialCS(addr string) (net.Conn, error) {
+	c, err := net.DialTimeout("tcp", addr, rpcTimeout)
+	if err == nil {
+		c.SetDeadline(time.Now().Add(rpcTimeout))
+	}
+	return c, err
 }

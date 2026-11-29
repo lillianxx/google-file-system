@@ -83,6 +83,7 @@ func newMaster(port int) (*master, error) {
 	master.ln = ln
 
 	go master.listen(ln)
+	go master.repairLoop()
 	return master, nil
 }
 
@@ -183,7 +184,7 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 				}
 			}
 			for _, j := range copies {
-				m.sendToCS(j.newAddr, NewReassignChunk(j.from, j.handle))
+				m.sendReassign(j)
 			}
 			return
 		}
@@ -631,6 +632,53 @@ func (m *master) handleReplicaReady(addr string, msg *Message) {
 	}
 	m.mu.Unlock()
 	if retry {
-		m.sendToCS(job.newAddr, NewReassignChunk(job.from, job.handle))
+		m.sendReassign(job)
+	}
+}
+
+// repairLoop tops up chunks that have an empty replica slot.
+func (m *master) repairLoop() {
+	for range time.Tick(5 * heartbeatInterval) {
+		var jobs []reassignJob
+		m.mu.Lock()
+		for h, hs := range m.chunkHandleMap {
+			if hs.cs1 == "" || hs.cs2 == "" || hs.cs3 == "" {
+				if job, ok := m.reassignChunkLocked(h, hs, ""); ok {
+					jobs = append(jobs, job)
+				}
+			}
+		}
+		m.mu.Unlock()
+		for _, j := range jobs {
+			m.sendReassign(j)
+		}
+	}
+}
+
+// sendReassign sends a copy order. If it can't be delivered, undo the pending
+// replica so the repair loop retries instead of waiting forever.
+func (m *master) sendReassign(j reassignJob) {
+	if m.sendToCS(j.newAddr, NewReassignChunk(j.from, j.handle)) == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	hs, ok := m.chunkHandleMap[j.handle]
+	if !ok || !hs.pending[j.newAddr] {
+		return
+	}
+	delete(hs.pending, j.newAddr)
+	switch j.newAddr {
+	case hs.cs1:
+		hs.cs1 = ""
+	case hs.cs2:
+		hs.cs2 = ""
+	case hs.cs3:
+		hs.cs3 = ""
+	}
+	if md, ok := m.chunkServers[j.newAddr]; ok {
+		md.mu.Lock()
+		delete(md.chunkHandleMapCS, j.handle)
+		md.mu.Unlock()
 	}
 }

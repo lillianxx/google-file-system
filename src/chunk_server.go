@@ -49,7 +49,7 @@ func newChunkServer(hostport string, port int) (*chunkServer, error) {
 	// open up listener
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
 	if err != nil {
-		return nil, errors.New("listen error?")
+		return nil, err
 	}
 
 	_, portstr, _ := net.SplitHostPort(ln.Addr().String())
@@ -59,12 +59,12 @@ func newChunkServer(hostport string, port int) (*chunkServer, error) {
 	addr, err := net.ResolveTCPAddr("tcp", hostport)
 	if err != nil {
 		ln.Close()
-		return nil, errors.New("addr error?")
+		return nil, err
 	}
 	conn, err := net.DialTCP("tcp", nil, addr)
 	if err != nil {
 		ln.Close()
-		return nil, errors.New("dial error?")
+		return nil, err
 	}
 
 	//it needs its own tcp connection too for talking with clients
@@ -73,11 +73,15 @@ func newChunkServer(hostport string, port int) (*chunkServer, error) {
 	msg := NewCSJoin(port)
 	msgByte, err4 := json.Marshal(msg)
 	if err4 != nil {
+		ln.Close(); 
+		conn.Close(); 
 		return nil, err4
 	}
 	msgByte = append(msgByte, '\n')
 	_, err5 := conn.Write(msgByte)
 	if err5 != nil {
+		ln.Close(); 
+		conn.Close(); 
 		return nil, err5
 	}
 
@@ -127,7 +131,7 @@ func (cs *chunkServer) listenMaster(){
 			cs.mu.Lock()
 			addrlist := msg.CSAddr
 			chunkoffset, ok := cs.offsetMap[msg.ChunkHandle]
-			if !ok {
+			if !ok || len(addrlist) == 0 {
 				cs.mu.Unlock()
 				continue
 			}
