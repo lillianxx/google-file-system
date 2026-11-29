@@ -9,6 +9,7 @@ import (
 	"time"
 	"errors"
 	"bufio"
+	"io"
 )
 
 // ---------------------------------------------------------------------------
@@ -1692,7 +1693,6 @@ func TestDeleteThenRecreateIsEmpty(t *testing.T) {
 
 // Final sprint: chunkservers learn through heartbeats that a chunk is gone.
 func TestDeleteGarbageCollectsChunks(t *testing.T) {
-	t.Skip("enable once garbage collection is implemented")
 	m, _, css, c := appendCluster(t, 3, "f")
 	mustOK(t, appendRetry(t, c, "f", []byte("doomed")), "append")
 	h := chunkMeta(t, m, "f", 0).chunkhandle
@@ -1794,4 +1794,1010 @@ func TestReadInvalidArgs(t *testing.T) {
 	try("negative offset", -1, 10)
 	try("negative length", 0, -5)
 	try("zero length", 0, 0)
+}
+
+// ===========================================================================
+// Failure-injection tests: crashes, drops, delays, duplicates, lease expiry,
+// re-replication and master failure
+// ===========================================================================
+//
+// Rules every test below checks, per the Specification and Failure Model:
+//
+//  1. ACKED => EVERYWHERE. If RecordAppend returned nil, the record is on every
+//     live replica of its chunk, at the same offset.
+//  2. UNACKED => MAYBE. If RecordAppend returned an error, the record may be on
+//     no replica, some replicas, or all of them, once or more than once
+//     (at-least-once). The client has to retry; it must never be told "done".
+//  3. NO STALE OR UNKNOWN DATA. Every non-zero byte in a chunk belongs to a
+//     record some client actually tried to append. Zero bytes are allowed
+//     (holes / padding).
+//  4. ONE PRIMARY. A chunkserver whose lease has expired refuses appends, and
+//     the master only hands the lease to someone else after leaseMargin more.
+//
+// Failures are injected in-process: stopCS (crash), flakyLink (a TCP proxy on
+// one primary->secondary link that can drop, delay, duplicate or swallow the
+// reply), rawSend / rawAppendNoAck (a client that retransmits or hangs up), and
+// masterProxy (a TCP proxy in front of the master that can be killed).
+
+// ---------------------------------------------------------------------------
+// Helpers for the failure tests
+// ---------------------------------------------------------------------------
+
+// rawSend does one request/reply exchange with a chunkserver, like a client or
+// a primary would.
+func rawSend(addr string, msg *Message) (*Message, error) {
+	conn, err := dial(addr)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := writeMsg(msg, conn); err != nil {
+		return nil, err
+	}
+	return readMsg(bufio.NewReader(conn))
+}
+
+// rawAppendNoAck sends a RecordAppend to a primary and hangs up without
+// reading the answer: the ack is lost on its way back to the client.
+func rawAppendNoAck(addr string, handle uint64, data []byte) error {
+	conn, err := dial(addr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return writeMsg(NewRAUnicast(data, handle), conn)
+}
+
+func recName(rec []byte) string {
+	if len(rec) > 10 {
+		rec = rec[:10]
+	}
+	return string(rec)
+}
+
+func holdsRecord(cs *chunkServer, handle uint64, rec []byte) bool {
+	return bytes.Contains(chunkContent(cs, handle), rec)
+}
+
+func occurrences(cs *chunkServer, handle uint64, rec []byte) int {
+	return bytes.Count(chunkContent(cs, handle), rec)
+}
+
+func allHold(replicas []*chunkServer, handle uint64, rec []byte) bool {
+	for _, cs := range replicas {
+		if !holdsRecord(cs, handle, rec) {
+			return false
+		}
+	}
+	return true
+}
+
+// failureCluster is appendCluster with 3 chunkservers, plus a map from the
+// address the master knows to each chunkserver. Build the map before crashing
+// anything (masterAddrOf cannot find a server the master already dropped).
+func failureCluster(t *testing.T, path string) (*master, string, map[string]*chunkServer, Client) {
+	t.Helper()
+	m, addr, css, c := appendCluster(t, 3, path)
+	return m, addr, csAddrs(t, m, css), c
+}
+
+// holder is the lease holder of one chunk and the other replicas, as the
+// master sees them. all[0] is the primary.
+type holder struct {
+	handle   uint64
+	pAddr    string
+	primary  *chunkServer
+	secAddrs []string
+	all      []*chunkServer
+}
+
+func leaseHolder(t *testing.T, m *master, byAddr map[string]*chunkServer, path string, idx int) holder {
+	t.Helper()
+	meta := chunkMeta(t, m, path, idx)
+	h := holder{handle: meta.chunkhandle, pAddr: meta.primary, primary: byAddr[meta.primary]}
+	if h.primary == nil {
+		t.Fatalf("master has no known primary for %s chunk %d (primary=%q)", path, idx, meta.primary)
+	}
+	h.all = append(h.all, h.primary)
+	for _, a := range replicaSet(meta) {
+		if a != meta.primary {
+			h.secAddrs = append(h.secAddrs, a)
+			h.all = append(h.all, byAddr[a])
+		}
+	}
+	return h
+}
+
+// requireAckedEverywhere checks rule 1: every acknowledged record is on every
+// replica, and its last copy is at the same offset on all of them.
+func requireAckedEverywhere(t *testing.T, handle uint64, replicas []*chunkServer, acked [][]byte) {
+	t.Helper()
+	for _, rec := range acked {
+		want := -1
+		for i, cs := range replicas {
+			off := bytes.LastIndex(chunkContent(cs, handle), rec)
+			if off < 0 {
+				t.Fatalf("acknowledged record %q is missing from replica %d", recName(rec), i)
+			}
+			if i == 0 {
+				want = off
+			} else if off != want {
+				t.Fatalf("acknowledged record %q is at offset %d on replica %d but %d on replica 0",
+					recName(rec), off, i, want)
+			}
+		}
+	}
+}
+
+// requireNoUnknownData checks rule 3.
+func requireNoUnknownData(t *testing.T, label string, content []byte, known [][]byte) {
+	t.Helper()
+	for i := 0; i < len(content); {
+		if content[i] == 0 { // hole or padding
+			i++
+			continue
+		}
+		matched := false
+		for _, rec := range known {
+			if bytes.HasPrefix(content[i:], rec) {
+				i += len(rec)
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			end := i + 16
+			if end > len(content) {
+				end = len(content)
+			}
+			t.Fatalf("%s: unknown (stale or corrupt) data at offset %d: %q", label, i, content[i:end])
+		}
+	}
+}
+
+// requireIdentical checks that all replicas are byte-for-byte equal.
+func requireIdentical(t *testing.T, handle uint64, replicas []*chunkServer) {
+	t.Helper()
+	ref := chunkContent(replicas[0], handle)
+	for i := 1; i < len(replicas); i++ {
+		if got := chunkContent(replicas[i], handle); !bytes.Equal(got, ref) {
+			t.Fatalf("replica %d differs from replica 0 (%d vs %d bytes)%s", i, len(got), len(ref), firstDiff(got, ref))
+		}
+	}
+}
+
+// flakyLink is a TCP proxy that sits on one primary->secondary replication
+// link. Modes:
+//   "pass"    forward the message and relay the reply
+//   "drop"    close the connection; the message never reaches the secondary
+//   "dropAck" the secondary applies the message, but its reply is swallowed
+//   "dup"     the network delivers the message to the secondary twice
+//   "delay"   hold the message for a while, then forward it
+type flakyLink struct {
+	ln     net.Listener
+	target string
+
+	mu        sync.Mutex
+	mode      string
+	delay     time.Duration
+	delivered int // messages that actually reached the target
+}
+
+func newFlakyLink(t *testing.T, target string) *flakyLink {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("flakyLink listen: %v", err)
+	}
+	l := &flakyLink{ln: ln, target: target, mode: "pass"}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go l.serve(conn)
+		}
+	}()
+	return l
+}
+
+func (l *flakyLink) addr() string { return l.ln.Addr().String() }
+
+func (l *flakyLink) set(mode string, delay time.Duration) {
+	l.mu.Lock()
+	l.mode, l.delay = mode, delay
+	l.mu.Unlock()
+}
+
+func (l *flakyLink) deliveredCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.delivered
+}
+
+// forward sends one message line to the real secondary and returns its reply.
+func (l *flakyLink) forward(line []byte) ([]byte, error) {
+	conn, err := dial(l.target)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Write(line); err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	l.delivered++
+	l.mu.Unlock()
+	return bufio.NewReader(conn).ReadBytes('\n')
+}
+
+func (l *flakyLink) serve(conn net.Conn) {
+	defer conn.Close()
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	l.mu.Lock()
+	mode, delay := l.mode, l.delay
+	l.mu.Unlock()
+
+	switch mode {
+	case "drop":
+		return
+	case "dropAck":
+		l.forward(line)
+		return
+	case "dup":
+		reply, _ := l.forward(line)
+		l.forward(line)
+		conn.Write(reply)
+	case "delay":
+		time.Sleep(delay)
+		reply, _ := l.forward(line)
+		conn.Write(reply)
+	default:
+		reply, _ := l.forward(line)
+		conn.Write(reply)
+	}
+}
+
+// interpose makes the primary reach secAddr through link instead. Use it only
+// with the default 60s lease: a lease re-grant would overwrite the change.
+func interpose(primary *chunkServer, handle uint64, secAddr string, link *flakyLink) {
+	primary.mu.Lock()
+	defer primary.mu.Unlock()
+	ch := &primary.disk[primary.offsetMap[handle]]
+	secs := make([]string, len(ch.secondaries))
+	for i, a := range ch.secondaries {
+		if a == secAddr {
+			a = link.addr()
+		}
+		secs[i] = a
+	}
+	ch.secondaries = secs
+}
+
+// masterProxy is a TCP proxy in front of the master. kill() is a master crash:
+// every open connection breaks and no new one can be made.
+type masterProxy struct {
+	ln    net.Listener
+	mu    sync.Mutex
+	conns []net.Conn
+	dead  bool
+}
+
+func startMasterProxy(t *testing.T, target string) *masterProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("masterProxy listen: %v", err)
+	}
+	p := &masterProxy{ln: ln}
+	t.Cleanup(p.kill)
+	go func() {
+		for {
+			down, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			up, err := net.Dial("tcp", target)
+			if err != nil {
+				down.Close()
+				continue
+			}
+			p.mu.Lock()
+			if p.dead {
+				p.mu.Unlock()
+				down.Close()
+				up.Close()
+				continue
+			}
+			p.conns = append(p.conns, down, up)
+			p.mu.Unlock()
+			go func() { io.Copy(up, down); up.Close() }()
+			go func() { io.Copy(down, up); down.Close() }()
+		}
+	}()
+	return p
+}
+
+func (p *masterProxy) addr() string { return p.ln.Addr().String() }
+
+func (p *masterProxy) kill() {
+	p.mu.Lock()
+	p.dead = true
+	conns := p.conns
+	p.conns = nil
+	p.mu.Unlock()
+	p.ln.Close()
+	for _, c := range conns {
+		c.Close()
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Primary crash before replication
+// ---------------------------------------------------------------------------
+
+// The primary dies before the next record reaches any replica. The append must
+// not be acknowledged, must not leave data on the survivors, and after the
+// lease expires the survivors take over without losing the earlier record.
+func TestAppendToCrashedPrimaryIsNotAcknowledged(t *testing.T) {
+	setLease(t, 400*time.Millisecond, 200*time.Millisecond)
+	m, _, byAddr, c := failureCluster(t, "f")
+	a, lost, b := tagged("[A]", 20), tagged("[LOST]", 20), tagged("[B]", 20)
+
+	mustOK(t, appendRetry(t, c, "f", a), "append A")
+	h := leaseHolder(t, m, byAddr, "f", 0)
+	h.primary.stopCS()
+
+	// The master still thinks the old lease is valid, so the client is sent to
+	// the dead primary. One attempt must fail with ErrRetry, not succeed.
+	err := c.RecordAppend("f", lost)
+	if err == nil {
+		t.Fatalf("append was acknowledged although the primary was down")
+	}
+	if !errors.Is(err, ErrRetry) {
+		t.Fatalf("append to a crashed primary returned %v, want ErrRetry", err)
+	}
+	survivors := h.all[1:]
+	for i, cs := range survivors {
+		if got := chunkContent(cs, h.handle); !bytes.Equal(got, a) {
+			t.Fatalf("survivor %d holds %q after an append that never reached it, want only A", i, got)
+		}
+	}
+
+	// Once the lease expires, a survivor becomes primary and appends work.
+	mustOK(t, appendRetry(t, c, "f", b), "append B after failover")
+	if np := chunkMeta(t, m, "f", 0).primary; np == h.pAddr {
+		t.Fatalf("primary is still the crashed chunkserver %s", np)
+	}
+	want := append(append([]byte(nil), a...), b...)
+	for i, cs := range survivors {
+		if got := chunkContent(cs, h.handle); !bytes.Equal(got, want) {
+			t.Fatalf("survivor %d holds %q, want A then B", i, got)
+		}
+	}
+	mustRead(t, c, "f", 0, 1000, want)
+}
+
+// ---------------------------------------------------------------------------
+// Secondary unreachable / replication message lost
+// ---------------------------------------------------------------------------
+
+// The link to one secondary drops the replication message. The primary must
+// report failure, so the client is never told the record is safe. After the
+// network heals and the client retries, the acknowledged record is on every
+// replica at the same offset. (The failed attempt may leave a hole on the
+// secondary that missed it: allowed, since that attempt was never acked.)
+func TestDroppedReplicationIsNotAcknowledged(t *testing.T) {
+	m, _, byAddr, c := failureCluster(t, "f")
+	a, b := tagged("[A]", 20), tagged("[B]", 20)
+	mustOK(t, appendRetry(t, c, "f", a), "append A")
+
+	h := leaseHolder(t, m, byAddr, "f", 0)
+	link := newFlakyLink(t, h.secAddrs[0])
+	interpose(h.primary, h.handle, h.secAddrs[0], link)
+	link.set("drop", 0)
+
+	err := c.RecordAppend("f", b)
+	if err == nil {
+		t.Fatalf("append was acknowledged although one replica never received it")
+	}
+	if !errors.Is(err, ErrRetry) {
+		t.Fatalf("dropped replication returned %v, want ErrRetry", err)
+	}
+	if n := link.deliveredCount(); n != 0 {
+		t.Fatalf("test setup: %d messages got through a link that should drop everything", n)
+	}
+
+	link.set("pass", 0)
+	mustOK(t, appendRetry(t, c, "f", b), "retry B after the network healed")
+
+	requireAckedEverywhere(t, h.handle, h.all, [][]byte{a, b})
+	for i, cs := range h.all {
+		requireNoUnknownData(t, fmt.Sprintf("replica %d", i), chunkContent(cs, h.handle), [][]byte{a, b})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// After replication, before acknowledgment
+// ---------------------------------------------------------------------------
+
+// The secondary applies the record but its reply is lost. The primary cannot
+// tell, so it reports failure and the client retries. The record is then on
+// every replica twice, and the replicas are byte-for-byte identical.
+func TestLostSecondaryAckReplicasConverge(t *testing.T) {
+	m, _, byAddr, c := failureCluster(t, "f")
+	a, b := tagged("[A]", 20), tagged("[B]", 20)
+	mustOK(t, appendRetry(t, c, "f", a), "append A")
+
+	h := leaseHolder(t, m, byAddr, "f", 0)
+	link := newFlakyLink(t, h.secAddrs[0])
+	interpose(h.primary, h.handle, h.secAddrs[0], link)
+	link.set("dropAck", 0)
+
+	err := c.RecordAppend("f", b)
+	if err == nil {
+		t.Fatalf("append was acknowledged although the primary never heard back from a secondary")
+	}
+	if !errors.Is(err, ErrRetry) {
+		t.Fatalf("lost secondary ack returned %v, want ErrRetry", err)
+	}
+	// The unacknowledged record is already on the secondary that applied it.
+	if !holdsRecord(byAddr[h.secAddrs[0]], h.handle, b) {
+		t.Fatalf("secondary does not hold the record whose ack was lost")
+	}
+
+	link.set("pass", 0)
+	mustOK(t, appendRetry(t, c, "f", b), "retry B")
+
+	requireIdentical(t, h.handle, h.all)
+	requireAckedEverywhere(t, h.handle, h.all, [][]byte{a, b})
+	requireNoUnknownData(t, "primary", chunkContent(h.primary, h.handle), [][]byte{a, b})
+	// At-least-once: the unacked attempt and the retry may both be present.
+	if n := occurrences(h.primary, h.handle, b); n < 1 || n > 2 {
+		t.Fatalf("B appears %d times, want 1 or 2 (at-least-once)", n)
+	}
+}
+
+// The primary replicates to everyone, but the client never gets the ack (the
+// connection drops). The client retries: the record may now be in the file
+// twice, and every replica must hold exactly the same bytes.
+func TestLostPrimaryAckRetryIsAtLeastOnce(t *testing.T) {
+	m, _, byAddr, c := failureCluster(t, "f")
+	a, b := tagged("[A]", 20), tagged("[B]", 20)
+	mustOK(t, appendRetry(t, c, "f", a), "append A")
+	h := leaseHolder(t, m, byAddr, "f", 0)
+
+	mustOK(t, rawAppendNoAck(h.pAddr, h.handle, b), "send append and hang up")
+	eventually(t, 2*time.Second, "every replica to hold B", func() bool {
+		return allHold(h.all, h.handle, b)
+	})
+
+	// The client saw no ack, so from its point of view the append failed.
+	mustOK(t, appendRetry(t, c, "f", b), "retry B")
+
+	requireIdentical(t, h.handle, h.all)
+	requireAckedEverywhere(t, h.handle, h.all, [][]byte{a, b})
+	requireNoUnknownData(t, "primary", chunkContent(h.primary, h.handle), [][]byte{a, b})
+	if n := occurrences(h.primary, h.handle, b); n < 1 || n > 2 {
+		t.Fatalf("B appears %d times, want 1 or 2 (at-least-once)", n)
+	}
+	mustRead(t, c, "f", 0, 1000, chunkContent(h.primary, h.handle))
+}
+
+// The primary replicates the record to both secondaries and then crashes
+// before the client hears back. After failover the client retries on the new
+// primary. Survivors must be identical, hold the record, and hold nothing the
+// client never sent.
+func TestPrimaryCrashAfterReplicationBeforeAck(t *testing.T) {
+	setLease(t, 400*time.Millisecond, 200*time.Millisecond)
+	m, _, byAddr, c := failureCluster(t, "f")
+	a, b := tagged("[A]", 20), tagged("[B]", 20)
+	mustOK(t, appendRetry(t, c, "f", a), "append A")
+	h := leaseHolder(t, m, byAddr, "f", 0)
+
+	mustOK(t, rawAppendNoAck(h.pAddr, h.handle, b), "send append and hang up")
+	eventually(t, 2*time.Second, "every replica to hold B", func() bool {
+		return allHold(h.all, h.handle, b)
+	})
+	h.primary.stopCS() // the ack is never delivered
+
+	mustOK(t, appendRetry(t, c, "f", b), "retry B on the new primary")
+
+	survivors := h.all[1:]
+	requireIdentical(t, h.handle, survivors)
+	requireAckedEverywhere(t, h.handle, survivors, [][]byte{a, b})
+	for i, cs := range survivors {
+		requireNoUnknownData(t, fmt.Sprintf("survivor %d", i), chunkContent(cs, h.handle), [][]byte{a, b})
+	}
+	if n := occurrences(survivors[0], h.handle, b); n < 1 || n > 2 {
+		t.Fatalf("B appears %d times, want 1 or 2 (at-least-once)", n)
+	}
+
+	// The dead primary is no longer handed to clients.
+	eventually(t, 4*heartbeatTimeout, "master to drop the crashed primary", func() bool {
+		return numChunkServers(m) == 2
+	})
+	cl := c.(*client)
+	mustOK(t, writeMsg(NewReadRequestM("f", 0), cl.conn), "request locations")
+	reply, err := readMsg(cl.reader)
+	mustOK(t, err, "read locations")
+	if contains(reply.ChunkLocations, h.pAddr) {
+		t.Fatalf("master still offers the crashed primary %s to readers: %v", h.pAddr, reply.ChunkLocations)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Lease expiration
+// ---------------------------------------------------------------------------
+
+// The chunkserver stops accepting appends when its own lease runs out, and the
+// master waits leaseMargin longer before granting a lease to anyone. In that
+// window nobody may append. Afterwards a new lease (version 2) is granted.
+func TestExpiredLeaseRejectsAppendsBeforeRegrant(t *testing.T) {
+	setLease(t, 300*time.Millisecond, 600*time.Millisecond)
+	m, _, byAddr, c := failureCluster(t, "f")
+	a, b := tagged("[A]", 20), tagged("[B]", 20)
+	mustOK(t, appendRetry(t, c, "f", a), "append A")
+	h := leaseHolder(t, m, byAddr, "f", 0)
+
+	// Past the primary's own expiry (300ms), before the master's (900ms).
+	time.Sleep(400 * time.Millisecond)
+
+	reply, err := rawSend(h.pAddr, NewRAUnicast(b, h.handle))
+	mustOK(t, err, "send append to the expired primary")
+	if reply.Err == "" {
+		t.Fatalf("primary accepted an append after its lease expired")
+	}
+	if err := c.RecordAppend("f", b); err == nil {
+		t.Fatalf("append was acknowledged inside the expiry window")
+	}
+	for i, cs := range h.all {
+		if got := chunkContent(cs, h.handle); !bytes.Equal(got, a) {
+			t.Fatalf("replica %d holds %q, want only A (nothing may be written while nobody holds a lease)", i, got)
+		}
+	}
+	if v := chunkMeta(t, m, "f", 0).version; v != 1 {
+		t.Fatalf("master re-granted the lease early: version %d, want 1", v)
+	}
+
+	time.Sleep(leaseDuration + leaseMargin) // the master's lease runs out too
+	mustOK(t, appendRetry(t, c, "f", b), "append B after regrant")
+	if v := chunkMeta(t, m, "f", 0).version; v != 2 {
+		t.Fatalf("lease version %d after regrant, want 2", v)
+	}
+	want := append(append([]byte(nil), a...), b...)
+	for i, cs := range h.all {
+		if got := chunkContent(cs, h.handle); !bytes.Equal(got, want) {
+			t.Fatalf("replica %d holds %q, want A then B", i, got)
+		}
+	}
+}
+
+// Many clients keep appending while the lease expires and is re-granted several
+// times. Appends caught in an expiry window get ErrRetry and are retried;
+// nothing acknowledged is lost, nothing is half-written, replicas stay equal.
+func TestAppendsAcrossRepeatedLeaseExpiry(t *testing.T) {
+	setLease(t, 150*time.Millisecond, 50*time.Millisecond)
+	m, addr, byAddr, c := failureCluster(t, "f")
+	mustOK(t, appendRetry(t, c, "f", tagged("[warm]", 16)), "warm-up append")
+
+	const clients, perClient = 4, 12
+	cls := make([]Client, clients)
+	for i := range cls {
+		cls[i] = openedClient(t, addr, "f")
+	}
+	acked := make([][][]byte, clients)
+	errs := make(chan error, clients)
+	var wg sync.WaitGroup
+	for i := 0; i < clients; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < perClient; j++ {
+				rec := tagged(fmt.Sprintf("[c%d-%d]", i, j), 16)
+				if err := appendRetry(t, cls[i], "f", rec); err != nil {
+					errs <- fmt.Errorf("client %d append %d: %v", i, j, err)
+					return
+				}
+				acked[i] = append(acked[i], rec)
+				time.Sleep(40 * time.Millisecond)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	all := [][]byte{tagged("[warm]", 16)}
+	for _, recs := range acked {
+		all = append(all, recs...)
+	}
+	if got := numChunks(m, "f"); got != 1 {
+		t.Fatalf("expected 1 chunk, got %d", got)
+	}
+	if v := chunkMeta(t, m, "f", 0).version; v < 2 {
+		t.Fatalf("lease version %d: the test never crossed a lease expiry", v)
+	}
+	h := leaseHolder(t, m, byAddr, "f", 0)
+	requireIdentical(t, h.handle, h.all)
+	requireAckedEverywhere(t, h.handle, h.all, all)
+	requireNoUnknownData(t, "primary", chunkContent(h.primary, h.handle), all)
+}
+
+// The primary crashes while several clients are appending. Every append that
+// was acknowledged, before or after the crash, must be on both survivors at
+// the same offset, and the survivors must be identical.
+func TestAckedAppendsSurvivePrimaryCrash(t *testing.T) {
+	setLease(t, 300*time.Millisecond, 100*time.Millisecond)
+	m, addr, byAddr, c := failureCluster(t, "f")
+	warm := tagged("[warm]", 24)
+	mustOK(t, appendRetry(t, c, "f", warm), "warm-up append")
+	h := leaseHolder(t, m, byAddr, "f", 0)
+
+	const clients, perClient = 4, 10
+	cls := make([]Client, clients)
+	for i := range cls {
+		cls[i] = openedClient(t, addr, "f")
+	}
+	acked := make([][][]byte, clients)
+	errs := make(chan error, clients)
+	var wg sync.WaitGroup
+	for i := 0; i < clients; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < perClient; j++ {
+				rec := tagged(fmt.Sprintf("[c%d-%d]", i, j), 24)
+				if err := appendRetry(t, cls[i], "f", rec); err != nil {
+					errs <- fmt.Errorf("client %d append %d never succeeded: %v", i, j, err)
+					return
+				}
+				acked[i] = append(acked[i], rec)
+				time.Sleep(30 * time.Millisecond)
+			}
+		}(i)
+	}
+	time.Sleep(100 * time.Millisecond)
+	h.primary.stopCS()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	all := [][]byte{warm}
+	for _, recs := range acked {
+		all = append(all, recs...)
+	}
+	if got := numChunks(m, "f"); got != 1 {
+		t.Fatalf("expected 1 chunk, got %d", got)
+	}
+	survivors := h.all[1:]
+	requireAckedEverywhere(t, h.handle, survivors, all)
+	requireIdentical(t, h.handle, survivors)
+	for i, cs := range survivors {
+		requireNoUnknownData(t, fmt.Sprintf("survivor %d", i), chunkContent(cs, h.handle), all)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Re-replication
+// ---------------------------------------------------------------------------
+
+// A replica dies after its lease expired and a spare exists, so the master
+// copies the chunk to the spare. Clients keep appending the whole time. When
+// things settle, the new replica must hold every acknowledged record at the
+// same offset as the others (no stale copy overwriting newer appends).
+// This is a race: run it with -count=20 to give it a chance to show up.
+func TestAppendsDuringReReplicationConverge(t *testing.T) {
+	setLease(t, 200*time.Millisecond, 50*time.Millisecond)
+	m, addr := startMaster(t)
+	css := startChunkServers(t, addr, 4)
+	byAddr := csAddrs(t, m, css)
+	c := newTestClient(t, addr)
+	mustOK(t, c.Create("f"), "create")
+	mustOK(t, c.Open("f"), "open")
+
+	var acked [][]byte
+	for j := 0; j < 2; j++ {
+		rec := tagged(fmt.Sprintf("[pre%d]", j), 24)
+		mustOK(t, appendRetry(t, c, "f", rec), "append before crash")
+		acked = append(acked, rec)
+	}
+	time.Sleep(leaseDuration + leaseMargin + 100*time.Millisecond) // the master may now move the chunk
+	h := leaseHolder(t, m, byAddr, "f", 0)
+	victim := h.secAddrs[0]
+	byAddr[victim].stopCS()
+
+	// Append right away, while the master is copying the chunk to the spare.
+	for j := 0; j < 15; j++ {
+		rec := tagged(fmt.Sprintf("[q%d]", j), 24)
+		mustOK(t, appendRetry(t, c, "f", rec), "append during re-replication")
+		acked = append(acked, rec)
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	var fresh string
+	eventually(t, 3*time.Second, "chunk to move to the spare chunkserver", func() bool {
+		for _, a := range replicaSet(chunkMeta(t, m, "f", 0)) {
+			if a != h.pAddr && !contains(h.secAddrs, a) {
+				fresh = a
+			}
+		}
+		return fresh != ""
+	})
+	eventually(t, 3*time.Second, "spare to receive data", func() bool {
+		return chunkContent(byAddr[fresh], h.handle) != nil
+	})
+	time.Sleep(300 * time.Millisecond) // let in-flight replication settle
+
+	meta := chunkMeta(t, m, "f", 0)
+	if contains(replicaSet(meta), victim) {
+		t.Fatalf("dead chunkserver %s is still a replica", victim)
+	}
+	var live []*chunkServer
+	for _, a := range replicaSet(meta) {
+		live = append(live, byAddr[a])
+	}
+	if len(live) != 3 {
+		t.Fatalf("chunk has %d replicas after re-replication, want 3", len(live))
+	}
+	requireAckedEverywhere(t, h.handle, live, acked)
+	requireIdentical(t, h.handle, live)
+	for i, cs := range live {
+		requireNoUnknownData(t, fmt.Sprintf("replica %d", i), chunkContent(cs, h.handle), acked)
+	}
+}
+
+// A chunkserver that is told to replicate a chunk it does not have must create
+// it in place, without touching any other chunk it stores.
+func TestReplicationCreatesMissingChunkInPlace(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	mustOK(t, err, "listen")
+	t.Cleanup(func() { ln.Close() })
+	cs := &chunkServer{ln: ln, done: make(chan struct{}), offsetMap: make(map[uint64]int)}
+	go cs.listenClient()
+
+	existing := []byte("data of an unrelated chunk")
+	putChunk(cs, 1000, existing)
+
+	msg := NewRAMulticast(false, []byte("replica"), 2000)
+	msg.Offset = 0
+	reply, err := rawSend(ln.Addr().String(), msg)
+	mustOK(t, err, "send replication message for an unknown chunk")
+	if reply.Err != "" {
+		t.Fatalf("replica refused a replication message for a chunk it should create: %q", reply.Err)
+	}
+	if got := chunkContent(cs, 1000); !bytes.Equal(got, existing) {
+		t.Fatalf("an unrelated chunk was modified: now %q", got)
+	}
+	if got := chunkContent(cs, 2000); !bytes.Equal(got, []byte("replica")) {
+		t.Fatalf("new chunk holds %q, want %q", got, "replica")
+	}
+}
+
+// Known gap: if a replica dies while its lease is still valid, the master only
+// clears the slot and never retries, so the chunk stays on 2 replicas.
+func TestReReplicationAfterCrashDuringValidLease(t *testing.T) {
+	setLease(t, 300*time.Millisecond, 100*time.Millisecond)
+	m, addr := startMaster(t)
+	css := startChunkServers(t, addr, 4)
+	byAddr := csAddrs(t, m, css)
+	c := newTestClient(t, addr)
+	mustOK(t, c.Create("f"), "create")
+	mustOK(t, c.Open("f"), "open")
+	rec := tagged("[A]", 20)
+	mustOK(t, appendRetry(t, c, "f", rec), "append")
+
+	h := leaseHolder(t, m, byAddr, "f", 0)
+	byAddr[h.secAddrs[0]].stopCS() // the lease is still valid
+
+	eventually(t, 4*time.Second, "chunk to be back on 3 live replicas", func() bool {
+		return len(replicaSet(chunkMeta(t, m, "f", 0))) == 3
+	})
+	for _, a := range replicaSet(chunkMeta(t, m, "f", 0)) {
+		if !holdsRecord(byAddr[a], h.handle, rec) {
+			t.Fatalf("replica %s does not hold the record", a)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Duplicate and delayed RPCs
+// ---------------------------------------------------------------------------
+
+// The network delivers the client's RecordAppend to the primary twice. There
+// are no append IDs yet, so both are applied and acked: at-least-once. The
+// replicas must still be identical and contain no unknown data. When append
+// IDs are added, tighten the count check to exactly 1.
+func TestDuplicateAppendRPCIsAtLeastOnce(t *testing.T) {
+	m, _, byAddr, c := failureCluster(t, "f")
+	a, b := tagged("[A]", 20), tagged("[B]", 20)
+	mustOK(t, appendRetry(t, c, "f", a), "append A")
+	h := leaseHolder(t, m, byAddr, "f", 0)
+
+	for i := 0; i < 2; i++ {
+		reply, err := rawSend(h.pAddr, NewRAUnicast(b, h.handle))
+		mustOK(t, err, "send append")
+		if reply.Err != "" {
+			t.Fatalf("append %d rejected: %q", i, reply.Err)
+		}
+	}
+	requireIdentical(t, h.handle, h.all)
+	requireAckedEverywhere(t, h.handle, h.all, [][]byte{a, b})
+	requireNoUnknownData(t, "primary", chunkContent(h.primary, h.handle), [][]byte{a, b})
+	if n := occurrences(h.primary, h.handle, b); n < 1 || n > 2 {
+		t.Fatalf("B appears %d times, want 1 or 2 (at-least-once)", n)
+	}
+}
+
+// Replication messages carry an explicit offset, so a duplicated or replayed
+// message must not change a secondary or shift later appends.
+func TestReplayedReplicationMessagesAreIdempotent(t *testing.T) {
+	m, _, byAddr, c := failureCluster(t, "f")
+	a, b, d, e := tagged("[A]", 20), tagged("[B]", 20), tagged("[D]", 20), tagged("[E]", 20)
+	for _, rec := range [][]byte{a, b, d} {
+		mustOK(t, appendRetry(t, c, "f", rec), "append "+recName(rec))
+	}
+	h := leaseHolder(t, m, byAddr, "f", 0)
+	sec := byAddr[h.secAddrs[0]]
+	before := chunkContent(sec, h.handle)
+
+	replays := []struct {
+		off  int
+		data []byte
+	}{{0, a}, {20, b}, {0, a}, {40, d}, {20, b}}
+	for _, r := range replays {
+		msg := NewRAMulticast(false, r.data, h.handle)
+		msg.Offset = r.off
+		reply, err := rawSend(h.secAddrs[0], msg)
+		mustOK(t, err, "replay replication message")
+		if reply.Err != "" {
+			t.Fatalf("replayed message rejected: %q", reply.Err)
+		}
+	}
+	if got := chunkContent(sec, h.handle); !bytes.Equal(got, before) {
+		t.Fatalf("replaying old messages changed the secondary: %q, want %q", got, before)
+	}
+
+	mustOK(t, appendRetry(t, c, "f", e), "append after replays")
+	requireIdentical(t, h.handle, h.all)
+	requireAckedEverywhere(t, h.handle, h.all, [][]byte{a, b, d, e})
+}
+
+// The network duplicates the primary's replication message to a secondary. The
+// record must still be stored exactly once on every replica.
+func TestDuplicatedReplicationMessageAppliesOnce(t *testing.T) {
+	m, _, byAddr, c := failureCluster(t, "f")
+	a, b := tagged("[A]", 20), tagged("[B]", 20)
+	mustOK(t, appendRetry(t, c, "f", a), "append A")
+	h := leaseHolder(t, m, byAddr, "f", 0)
+
+	link := newFlakyLink(t, h.secAddrs[0])
+	interpose(h.primary, h.handle, h.secAddrs[0], link)
+	link.set("dup", 0)
+	mustOK(t, appendRetry(t, c, "f", b), "append B over a duplicating link")
+
+	if n := link.deliveredCount(); n < 2 {
+		t.Fatalf("test setup: link delivered %d copies, want at least 2", n)
+	}
+	for i, cs := range h.all {
+		if n := occurrences(cs, h.handle, b); n != 1 {
+			t.Fatalf("replica %d holds B %d times, want exactly 1", i, n)
+		}
+	}
+	requireIdentical(t, h.handle, h.all)
+}
+
+// A replication message is delayed past the primary's timeout, so the append
+// fails and the client retries. When the late message finally arrives it must
+// land at its original offset (filling the gap), not corrupt or shift data.
+func TestDelayedReplicationArrivesAfterRetry(t *testing.T) {
+	m, _, byAddr, c := failureCluster(t, "f")
+	a, b := tagged("[A]", 20), tagged("[B]", 20)
+	mustOK(t, appendRetry(t, c, "f", a), "append A")
+	h := leaseHolder(t, m, byAddr, "f", 0)
+
+	link := newFlakyLink(t, h.secAddrs[0])
+	interpose(h.primary, h.handle, h.secAddrs[0], link)
+	link.set("delay", 800*time.Millisecond) // the primary gives up after 500ms
+
+	err := c.RecordAppend("f", b)
+	if err == nil {
+		t.Fatalf("append was acknowledged although a secondary timed out")
+	}
+	if !errors.Is(err, ErrRetry) {
+		t.Fatalf("timed-out replication returned %v, want ErrRetry", err)
+	}
+
+	link.set("pass", 0)
+	mustOK(t, appendRetry(t, c, "f", b), "retry B")
+	eventually(t, 3*time.Second, "the delayed message to reach the secondary", func() bool {
+		return link.deliveredCount() >= 2
+	})
+	time.Sleep(100 * time.Millisecond)
+
+	requireIdentical(t, h.handle, h.all)
+	requireAckedEverywhere(t, h.handle, h.all, [][]byte{a, b})
+	requireNoUnknownData(t, "secondary", chunkContent(byAddr[h.secAddrs[0]], h.handle), [][]byte{a, b})
+}
+
+// ---------------------------------------------------------------------------
+// Master failure (documented limitation)
+// ---------------------------------------------------------------------------
+
+// The master is a single point of failure and the proposal assumes it never
+// crashes. This test pins down what happens if it does:
+//   - every client operation fails with an error (no hang, no made-up data);
+//   - the chunkservers still hold the data and answer direct reads;
+//   - a primary keeps accepting appends only until its lease runs out; with no
+//     master to renew it, appends then stop, so two primaries never exist;
+//   - nothing is recovered: there is no operation log or master restart.
+func TestMasterFailureLimitations(t *testing.T) {
+	setLease(t, 400*time.Millisecond, 100*time.Millisecond)
+	m, maddr := startMaster(t)
+	px := startMasterProxy(t, maddr)
+	css := startChunkServers(t, px.addr(), 3)
+	eventually(t, time.Second, "registration", func() bool { return numChunkServers(m) == 3 })
+	byAddr := csAddrs(t, m, css)
+	c := newTestClient(t, px.addr())
+	mustOK(t, c.Create("f"), "create")
+	mustOK(t, c.Open("f"), "open")
+	a, b, late := tagged("[A]", 20), tagged("[B]", 20), tagged("[LATE]", 20)
+	mustOK(t, appendRetry(t, c, "f", a), "append A")
+	h := leaseHolder(t, m, byAddr, "f", 0)
+
+	px.kill() // the master crashes
+
+	// 1. Control plane: every operation fails promptly.
+	var errCreate, errRead, errAppend error
+	var readData []byte
+	within(t, 5*time.Second, "client operations to return after the master died", func() {
+		errCreate = c.Create("g")
+		readData, errRead = c.Read("f", 0, 20)
+		errAppend = c.RecordAppend("f", late)
+	})
+	mustFail(t, errCreate, "create with the master down")
+	mustFail(t, errAppend, "append with the master down")
+	if errRead == nil || len(readData) != 0 {
+		t.Fatalf("read with the master down returned %d bytes and error %v, want an error and no data",
+			len(readData), errRead)
+	}
+
+	// 2. Data plane: the chunkservers still serve what they hold.
+	rd, err := rawSend(h.pAddr, NewReadRequestCS(h.handle, 0, len(a)))
+	mustOK(t, err, "read directly from the primary")
+	if !bytes.Equal(rd.Data, a) {
+		t.Fatalf("chunkserver returned %q, want %q", rd.Data, a)
+	}
+
+	// 3. While the lease lasts, the primary does not need the master.
+	ack, err := rawSend(h.pAddr, NewRAUnicast(b, h.handle))
+	mustOK(t, err, "append directly to the primary")
+	if ack.Err != "" {
+		t.Fatalf("primary refused an append inside its lease: %q", ack.Err)
+	}
+	requireAckedEverywhere(t, h.handle, h.all, [][]byte{a, b})
+
+	// 4. Nobody can renew the lease, so appends stop when it expires.
+	time.Sleep(leaseDuration + 100*time.Millisecond)
+	ack, err = rawSend(h.pAddr, NewRAUnicast(late, h.handle))
+	mustOK(t, err, "append after the lease expired")
+	if ack.Err == "" {
+		t.Fatalf("primary accepted an append after its lease expired with no master to renew it")
+	}
+	for i, cs := range h.all {
+		if holdsRecord(cs, h.handle, late) {
+			t.Fatalf("replica %d holds a record that was never acknowledged", i)
+		}
+	}
 }

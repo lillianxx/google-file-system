@@ -314,8 +314,8 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		chunkhandle := msg.ChunkHandle
 		chunkoffset, ok := cs.offsetMap[chunkhandle]
 		if !ok {
-			chunkoffset, ok := cs.offsetMap[chunkhandle]
-			if !ok {
+			chunkoffset, ok2 := cs.offsetMap[chunkhandle]
+			if !ok2 {
 				// create this chunk instead of return error since primary have this chunk which indicate that we should also have this chunk
 				chunkoffset = len(cs.disk)
 				cs.disk = append(cs.disk, chunk{})
