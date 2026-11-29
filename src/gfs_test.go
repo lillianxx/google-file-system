@@ -1209,13 +1209,14 @@ func TestReassignAfterChunkServerCrash(t *testing.T) {
 	})
 
 	cl := c.(*client)
-	mustOK(t, writeMsg(NewReadRequestM("f", 0), cl.conn), "request locations")
-	reply, err := readMsg(cl.reader)
-	mustOK(t, err, "read locations")
-	if len(reply.ChunkLocations) != 3 {
-		t.Fatalf("master returns %d locations after reassignment, want 3: %v",
-			len(reply.ChunkLocations), reply.ChunkLocations)
-	}
+	var locs []string
+	eventually(t, 2*time.Second, "new replica to be listed", func() bool {
+		mustOK(t, writeMsg(NewReadRequestM("f", 0), cl.conn), "request locations")
+		reply, err := readMsg(cl.reader)
+		mustOK(t, err, "read locations")
+		locs = reply.ChunkLocations
+		return len(locs) == 3
+	})
 
 	// Kill the other two original replicas: only the copy is left.
 	for _, a := range orig {

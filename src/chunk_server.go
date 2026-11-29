@@ -13,6 +13,7 @@ import (
 
 const (
 	chunkSize = 10000
+	rpcTimeout = 5 * time.Second
 	// leaseTimeoutMillis = 60000
 )
 
@@ -26,6 +27,7 @@ type chunkServer struct {
 	offsetMap map[uint64]int // mapping chunkhandle to diskoffset
 	disk      []chunk        // slice of chunk
 	leaseDur time.Duration
+	appendLocks map[uint64]*sync.Mutex
 }
 
 type chunk struct {
@@ -153,20 +155,7 @@ func (cs *chunkServer) listenMaster(){
 			chunk.version = msg.VersionNum
 			cs.mu.Unlock()
 		case ReassignChunk:
-			rqaddr := msg.RqFrom
-
-			//make a request to rqaddr
-			conn, err := net.DialTimeout("tcp", rqaddr, 500*time.Millisecond)
-			if err != nil {
-				continue //fix
-			}
-			conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
-			msg := NewRequestChunk(msg.ChunkHandle)
-			err = writeMsg(msg, conn)
-			if err != nil{
-				//womp idk
-			}
-			go cs.handleClient(conn)
+			go cs.fetchChunk(msg.RqFrom, msg.ChunkHandle) // don't block the master read loop
 		}
 	}
 }
@@ -211,10 +200,11 @@ func (cs *chunkServer) listenClient() {
 
 //not always client, could be a primary chunk server
 func (cs *chunkServer) handleClient(conn net.Conn) {
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(rpcTimeout))
 	reader := bufio.NewReader(conn)
 	msg, err1 := readMsg(reader)
 	if err1 != nil {
-		conn.Close()
 		return
 	}
 	switch msg.Type{
@@ -255,72 +245,80 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		}
 		conn.Close()
 	case RAUnicast:
+		handle := msg.ChunkHandle
+		n := len(msg.Data)
+		if n > chunkSize {
+			writeMsg(NewRAAck(RecordTooLarge), conn)
+			return
+		}
+
+		// one append at a time per chunk, so offsets are handed out in order
+		al := cs.appendLock(handle)
+		al.Lock()
+		defer al.Unlock()
+
 		cs.mu.Lock()
-		chunkhandle := msg.ChunkHandle
-		chunkoffset, ok := cs.offsetMap[chunkhandle]
+		chunkoffset, ok := cs.offsetMap[handle]
 		if !ok {
 			cs.mu.Unlock()
 			writeMsg(NewRAAck("chunk not found"), conn)
-			conn.Close()
 			return
 		}
-		chunk := &cs.disk[chunkoffset]
-		if time.Now().After(chunk.leaseExpireTime) {
-			//send err msg
+		ch := &cs.disk[chunkoffset]
+		if time.Now().After(ch.leaseExpireTime) {
 			cs.mu.Unlock()
 			writeMsg(NewRAAck("not primary"), conn)
-			conn.Close()
 			return
 		}
-
-		n := len(msg.Data)
-		if n > chunkSize {
-			cs.mu.Unlock()
-			writeMsg(NewRAAck(RecordTooLarge), conn)
-			conn.Close()
-			return
-		}
-		secondaries := append([]string(nil), chunk.secondaries...)
-		handle := msg.ChunkHandle
-
-		var fwd *Message // communication between chunkservers
-		var reply string
-		if n+chunk.size > chunkSize {
-			// if too large, pad and let client write to the next chunkhandle
-			chunk.size = chunkSize
-			fwd = NewRAMulticast(true, nil, handle)
-			reply = ChunkFull
-		} else {
-			offset := chunk.size
-			copy(chunk.content[offset:], msg.Data)
-			chunk.size += n
-			fwd = NewRAMulticast(false, msg.Data, handle)
-			fwd.Offset = offset
-			reply = ""
-		}
+		secondaries := append([]string(nil), ch.secondaries...)
+		offset := ch.size
+		pad := offset+n > chunkSize
 		cs.mu.Unlock()
 
+		// 1. secondaries first (no lock held while talking to the network)
+		var fwd *Message
+		if pad {
+			fwd = NewRAMulticast(true, nil, handle)
+		} else {
+			fwd = NewRAMulticast(false, msg.Data, handle)
+			fwd.Offset = offset
+		}
+		secondaryFailed := false
 		for _, addr := range secondaries {
-			err := cs.writeMulticastMsg(fwd, addr)
-			if err != nil && reply == "" {
-				reply = "secondary failed"
+			if err := cs.writeMulticastMsg(fwd, addr); err != nil {
+				secondaryFailed = true
 			}
 		}
+
+		// 2. commit on the primary only now
+		reply := ""
+		cs.mu.Lock()
+		idx, ok := cs.offsetMap[handle]
+		switch {
+		case !ok: // chunk was garbage collected meanwhile
+			reply = "chunk not found"
+		case pad:
+			cs.disk[idx].size = chunkSize
+			reply = ChunkFull
+		case secondaryFailed:
+			reply = "secondary failed" // primary unchanged: retry reuses this offset
+		default:
+			c := &cs.disk[idx]
+			copy(c.content[offset:], msg.Data)
+			c.size = offset + n
+		}
+		cs.mu.Unlock()
 		writeMsg(NewRAAck(reply), conn)
-		conn.Close()
 
 	case RAMulticast:
 		cs.mu.Lock()
 		chunkhandle := msg.ChunkHandle
 		chunkoffset, ok := cs.offsetMap[chunkhandle]
 		if !ok {
-			chunkoffset, ok2 := cs.offsetMap[chunkhandle]
-			if !ok2 {
-				// create this chunk instead of return error since primary have this chunk which indicate that we should also have this chunk
-				chunkoffset = len(cs.disk)
-				cs.disk = append(cs.disk, chunk{})
-				cs.offsetMap[chunkhandle] = chunkoffset
-			}
+			// primary has this chunk, so create it here
+			chunkoffset = len(cs.disk)
+			cs.disk = append(cs.disk, chunk{})
+			cs.offsetMap[chunkhandle] = chunkoffset
 		}
 		chunk := &cs.disk[chunkoffset]
 		
@@ -363,20 +361,78 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		cs.mu.Unlock()
 		conn.Close()
 	case GiveChunk: //got chunk from another chunkserver
-		cs.mu.Lock()
-		handle := msg.ChunkHandle
-		offset, ok := cs.offsetMap[handle]
-		if !ok {
-			offset = len(cs.disk)
-			cs.disk = append(cs.disk, chunk{})
-			cs.offsetMap[msg.ChunkHandle] = offset
-		}
-		chunk := &cs.disk[offset]
-		copy(chunk.content[:], msg.Data)
-		chunk.version = msg.VersionNum
-		chunk.size = msg.Length
-		cs.mu.Unlock()
+		cs.applyChunk(msg)
 	}
+}
+
+// applyChunk merges a copy of a chunk into the local one. It rejects
+// malformed copies, never shrinks the local chunk, and never lowers the version.
+func (cs *chunkServer) applyChunk(msg *Message) error {
+	if msg.Length < 0 || msg.Length > chunkSize || len(msg.Data) != msg.Length {
+		return errors.New("bad chunk copy")
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	offset, ok := cs.offsetMap[msg.ChunkHandle]
+	if !ok {
+		offset = len(cs.disk)
+		cs.disk = append(cs.disk, chunk{})
+		cs.offsetMap[msg.ChunkHandle] = offset
+	}
+	ch := &cs.disk[offset]
+	copy(ch.content[:msg.Length], msg.Data) // fills holes; same bytes if already present
+	if msg.Length > ch.size {
+		ch.size = msg.Length // keep appends that arrived after the copy was taken
+	}
+	if msg.VersionNum > ch.version {
+		ch.version = msg.VersionNum
+	}
+	return nil
+}
+
+// appendLock returns the per-chunk lock that serialises appends on a primary.
+func (cs *chunkServer) appendLock(handle uint64) *sync.Mutex {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.appendLocks == nil {
+		cs.appendLocks = make(map[uint64]*sync.Mutex)
+	}
+	l, ok := cs.appendLocks[handle]
+	if !ok {
+		l = &sync.Mutex{}
+		cs.appendLocks[handle] = l
+	}
+	return l
+}
+
+// fetchChunk copies a chunk from another chunkserver and tells the master
+// whether it worked.
+func (cs *chunkServer) fetchChunk(from string, handle uint64) {
+	errStr := ""
+	if err := cs.pullChunk(from, handle); err != nil {
+		errStr = err.Error()
+	}
+	writeMsg(NewReplicaReady(handle, errStr), cs.conn)
+}
+
+func (cs *chunkServer) pullChunk(from string, handle uint64) error {
+	conn, err := net.DialTimeout("tcp", from, 500*time.Millisecond)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(rpcTimeout))
+	if err := writeMsg(NewRequestChunk(handle), conn); err != nil {
+		return err
+	}
+	reply, err := readMsg(bufio.NewReader(conn))
+	if err != nil {
+		return err
+	}
+	if reply.Type != GiveChunk || reply.ChunkHandle != handle {
+		return errors.New("unexpected reply to RequestChunk")
+	}
+	return cs.applyChunk(reply)
 }
 
 //should this be an infinite for loop? to keep trying to write the multicast message also the error msg isn't used at all oops

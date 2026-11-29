@@ -50,7 +50,8 @@ type chunkhandleStruct struct {
 	cs3         string
 	version int // version number for stale chunk
 	primary string // set which is the primary replica for this chunk
-	leaseTime time.Time // change the type later
+	leaseTime time.Time 
+	pending map[string]bool // replicas still being copied; not readable, never primary
 }
 
 type chunkServerMetadata struct {
@@ -102,6 +103,7 @@ func (m *master) listen(ln net.Listener) {
 func (m *master) handleconnection(conn net.Conn) {
 	//create reader, parse first message and decides if it's a client or chunkserver
 	reader := bufio.NewReader(conn)
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	payload, err := reader.ReadBytes('\n')
 	if err != nil {
 		if err != io.EOF {
@@ -116,6 +118,7 @@ func (m *master) handleconnection(conn net.Conn) {
 		conn.Close()
 		return
 	}
+	conn.SetReadDeadline(time.Time{})
 	switch msg.Type {
 	case ClientJoin:
 		go m.handleClient(conn, reader)
@@ -151,22 +154,6 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 		conn.SetReadDeadline(time.Now().Add(heartbeatTimeout))
 		payload, err := reader.ReadBytes('\n')
 		if err != nil {
-			// //timeout or connection closed: treat this chunkserver as crashed
-			// m.mu.Lock()
-			// delete(m.chunkServers, addr)
-			// m.mu.Unlock()
-			// close(cs.stopHeartbeats)
-			// cs.mu.Lock()
-			// handles := make(map[uint64]*chunkhandleStruct, len(cs.chunkHandleMapCS))
-			// for h, hs := range cs.chunkHandleMapCS {
-			// 	handles[h] = hs
-			// }
-			// cs.mu.Unlock()
-			// for handle, handlestruct := range handles {
-			// 	m.reassignChunk(handle, handlestruct, cs.addr)
-			// }
-			// conn.Close()
-			// return
 			m.mu.Lock()
 			delete(m.chunkServers, addr)
 			cs.mu.Lock()
@@ -202,7 +189,14 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 		}
 		var msg Message
 		err3 := json.Unmarshal(payload, &msg)
-		if err3 != nil || msg.Type != HB{
+		if err3 != nil {
+			continue
+		}
+		if msg.Type == ReplicaReady {
+			m.handleReplicaReady(addr, &msg)
+			continue
+		}
+		if msg.Type != HB {
 			continue
 		}
 
@@ -365,7 +359,7 @@ func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 			var locations []string
 			for _, addr := range []string{cs1, cs2, cs3} {
 				_, notEmpty := m.chunkServers[addr]
-				if notEmpty {
+				if notEmpty && !file.chunkhandlelist[chunkIdx].pending[addr] {
 					locations = append(locations, addr)
 				}
 			}
@@ -416,13 +410,19 @@ func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 			// granting new lease
 			grantNew := false
 			if lastChunkMetaData.primary == "" || time.Now().After(lastChunkMetaData.leaseTime) {
-				if len(alive) == 0 {
+				var complete []string // replicas that really hold the data
+				for _, a := range alive {
+					if !lastChunkMetaData.pending[a] {
+						complete = append(complete, a)
+					}
+				}
+				if len(complete) == 0 {
 					m.mu.Unlock()
 					writeMsg(&Message{Type: RAReplyM, Err: "no live replica"}, conn)
 					continue
 				}
-				newPrimary := alive[0]
-				for _, a := range alive {
+				newPrimary := complete[0]
+				for _, a := range complete {
 					if a == lastChunkMetaData.primary {
 						newPrimary = a
 					}
@@ -527,49 +527,6 @@ func (m *master) allocateChunkLocked(f *file) (uint64, []string, error) {
 	return handle, addrs, nil
 }
 
-// func (m *master) reassignChunk(handle uint64, handlestruct *chunkhandleStruct, addr string) {
-// 	replaced := &handlestruct.cs1 
-// 	rqFrom := handlestruct.cs2
-// 	//sorry
-// 	if *replaced != addr {
-// 		replaced = &handlestruct.cs2
-// 		rqFrom = handlestruct.cs1
-// 		if *replaced != addr {
-// 			replaced = &handlestruct.cs3
-// 			if *replaced != addr {
-// 				return
-// 			}
-// 		}
-// 	}
-
-// 	m.mu.Lock()
-// 	var newaddr string
-// 	for addr := range m.chunkServers {
-// 		if addr != handlestruct.cs1 && addr != handlestruct.cs2 && addr != handlestruct.cs3 {
-// 			newaddr = addr
-// 			break
-// 		}
-// 	}
-// 	var csmetadata *chunkServerMetadata
-// 	if newaddr != "" {
-// 		csmetadata = m.chunkServers[newaddr]
-// 	}
-// 	m.mu.Unlock()
-// 	if csmetadata == nil { //idk no available chunk servers
-// 		return
-// 	}
-
-// 	csmetadata.mu.Lock()
-// 	csmetadata.chunkHandleMapCS[handle] = handlestruct
-// 	csmetadata.mu.Unlock()
-// 	*replaced = newaddr
-// 	msg := NewReassignChunk(rqFrom, handle)
-// 	err := m.sendToCS(newaddr, msg)
-// 	if err != nil {
-// 		return
-// 	}
-// 	return
-// }
 type reassignJob struct {
 	handle  uint64
 	newAddr string // assign copy to this cs
@@ -594,6 +551,7 @@ func (m *master) reassignChunkLocked(handle uint64, hs *chunkhandleStruct, dead 
 	default:
 		return reassignJob{}, false
 	}
+	delete(hs.pending, dead)
 
 	if time.Now().Before(hs.leaseTime) {
 		*slot = ""
@@ -603,7 +561,7 @@ func (m *master) reassignChunkLocked(handle uint64, hs *chunkhandleStruct, dead 
 	// copy from an alive chunkserver
 	from := ""
 	for _, a := range []string{hs.cs1, hs.cs2, hs.cs3} {
-		if _, ok := m.chunkServers[a]; ok && a != dead {
+		if _, ok := m.chunkServers[a]; ok && a != dead && !hs.pending[a] {
 			from = a
 			break
 		}
@@ -625,6 +583,10 @@ func (m *master) reassignChunkLocked(handle uint64, hs *chunkhandleStruct, dead 
 	md.mu.Lock()
 	md.chunkHandleMapCS[handle] = hs
 	md.mu.Unlock()
+	if hs.pending == nil {
+		hs.pending = make(map[string]bool)
+	}
+	hs.pending[newAddr] = true
 	*slot = newAddr
 	return reassignJob{handle: handle, newAddr: newAddr, from: from}, true
 }
@@ -644,4 +606,31 @@ func (m *master) updateLeaseLocked(hs *chunkhandleStruct, dead string) (leaseJob
 		}
 	}
 	return leaseJob{handle: hs.chunkhandle, csAddr: csAddr, version: hs.version}, true
+}
+
+// handleReplicaReady is called when a chunkserver reports the result of a
+// ReassignChunk. Success promotes the pending replica to a real one. Failure
+// drops it and tries another source/target.
+func (m *master) handleReplicaReady(addr string, msg *Message) {
+	m.mu.Lock()
+	hs, ok := m.chunkHandleMap[msg.ChunkHandle]
+	if !ok || !hs.pending[addr] {
+		m.mu.Unlock()
+		return
+	}
+	delete(hs.pending, addr)
+	var job reassignJob
+	retry := false
+	if msg.Err != "" {
+		if md, ok := m.chunkServers[addr]; ok {
+			md.mu.Lock()
+			delete(md.chunkHandleMapCS, msg.ChunkHandle)
+			md.mu.Unlock()
+		}
+		job, retry = m.reassignChunkLocked(msg.ChunkHandle, hs, addr)
+	}
+	m.mu.Unlock()
+	if retry {
+		m.sendToCS(job.newAddr, NewReassignChunk(job.from, job.handle))
+	}
 }

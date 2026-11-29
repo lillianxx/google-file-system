@@ -33,6 +33,7 @@ const (
 	ReassignChunk 	//master -> cs
 	RequestChunk 	//cs -> cs
 	GiveChunk		//cs -> cs
+	ReplicaReady	//cs -> master, reply to ReassignChunk (Err != "" means the copy failed)
 )
 
 const (
@@ -226,6 +227,14 @@ func NewGiveChunk(handle uint64, data []byte, versionNum int, size int) *Message
 		Data: data,
 		VersionNum: versionNum,
 		Length: size,
+	}
+}
+
+func NewReplicaReady(chunkHandle uint64, err string) *Message {
+	return &Message{
+		Type:        ReplicaReady,
+		ChunkHandle: chunkHandle,
+		Err:         err,
 	}
 }
 
