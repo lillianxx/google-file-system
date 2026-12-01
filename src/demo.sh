@@ -75,17 +75,6 @@ primary_port() {
   grep -a 'grant lease' "$LOG/master.log" | grep -o 'primary=[^ ]*' | tail -1 | sed 's/.*://'
 }
 
-# a secondary of the current chunk: any live chunkserver that is not the primary
-secondary_port() {
-  local p
-  p=$(primary_port)
-  for port in $CS_PORTS; do
-    if [ "$port" != "$p" ] && [ -f "$LOG/cs-$port.pid" ]; then
-      echo "$port"; return
-    fi
-  done
-}
-
 # dump: ask every live server to print its state into its own log/window
 dump() {
   for f in "$LOG"/*.pid; do
@@ -146,6 +135,11 @@ open $FILE
 append $FILE hello from A
 read $FILE 0 100
 EOF
+# show concurrent read here
+client B <<EOF 
+open $FILE
+read $FILE 0 100
+EOF
 say "Master allocated a chunk on 3 chunkservers and granted a lease; one of them printed PRIMARY."
 
 # ---------------------------------------------------------------------------
@@ -180,6 +174,7 @@ client A <<EOF
 open $FILE
 big $FILE 6000
 big $FILE 6000
+# visualizing the padding by showing the end of the last chunk and the start of the next chunk
 read $FILE 9960 80
 EOF
 say "The read crosses the chunk boundary: padding (\\x00) at the end of chunk 0, then the record in chunk 1."
@@ -211,51 +206,42 @@ say "The master re-replicated the chunk to the spare chunkserver:"
 dump
 
 # ---------------------------------------------------------------------------
-# Scene 5: hung secondary (heartbeat timeout)
+# Scene 5: garbage collection through heartbeats
 # ---------------------------------------------------------------------------
 
-pause "Scene 5 - freeze a secondary with SIGSTOP: the master detects it by heartbeat timeout"
-# The old lease has expired; one append makes the master grant a new one,
-# so we know who the primary is before picking a secondary to freeze.
+pause "Scene 5 - garbage collection: create a temporary file and look where its chunk is"
 client A <<EOF
-open $FILE
-append $FILE before-freeze
+create /demo/tmp
+open /demo/tmp
+append /demo/tmp this file will be deleted
 EOF
-S=$(secondary_port)
-say ">>> freezing cs-$S"
-kill -STOP "$(pid_of cs-$S)"
+say "/demo/tmp got a new chunk; every chunkserver that holds it lists it now:"
+dump
+
+pause "Scene 5 (cont.) - delete /demo/tmp: the chunkservers drop its chunk on the next heartbeat"
 client A <<EOF
-open $FILE
-append $FILE after-freeze-1
-sleep 1000
-append $FILE after-freeze-2
-append $FILE after-freeze-3
+delete /demo/tmp
 EOF
-say "The master logged a heartbeat timeout for cs-$S and dropped it; appends continued on the remaining replicas."
-# The master has already closed its connection, so even awake it would never
-# be used again. Stop it so it does not show up in later dumps.
-kill -CONT "$(pid_of cs-$S)"; kill "$(pid_of cs-$S)"; rm -f "$LOG/cs-$S.pid"
+sleep 0.5
+say "The master forgot the chunk; in its next heartbeat reply it told each chunkserver to delete it."
+say "/demo/log is untouched:"
+dump
 
 # ---------------------------------------------------------------------------
-# Scene 6: read everything back
+# Scene 6: concurrent reads
 # ---------------------------------------------------------------------------
 
-pause "Scene 6 - read the whole file after the failures"
-client B <<EOF
+pause "Scene 6 - clients A and B read the whole file at the same time"
+# also show concurrent read
+client A <<EOF &
 open $FILE
 cat $FILE
 EOF
-
-# ---------------------------------------------------------------------------
-# Scene 7: delete and garbage collection
-# ---------------------------------------------------------------------------
-
-pause "Scene 7 - delete the file; chunkservers drop its chunks on the next heartbeat"
-client A <<EOF
-delete $FILE
+READ_A=$!
+client B <<EOF &
+open $FILE
+cat $FILE
 EOF
-sleep 1
-dump
-
-banner "Demo finished - press Enter to stop all servers"
-read -r _
+READ_B=$!
+wait $READ_A $READ_B   # wait only for the two clients, not the servers
+say "Compare the client-A and client-B windows: both read the same content."
