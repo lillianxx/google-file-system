@@ -5,3 +5,5 @@ demo_logs
 gfs
 
 .DS_Store
+
+notes.go

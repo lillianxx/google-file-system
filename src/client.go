@@ -15,12 +15,12 @@ const (
 var ErrRetry = errors.New("recordAppend: temporary failure, retry")
 
 type client struct {
-	conn    net.Conn // the conn and reader are designated to tcp connection to master
-	reader  *bufio.Reader
-	fileMap map[string]int //map[file name/path] --> version number
+	conn      net.Conn // the conn and reader are designated to tcp connection to master
+	reader    *bufio.Reader
+	fileMap   map[string]int    //map[file name/path] --> version number
 	fullChunk map[string]uint64 // map from filename --> the chunk that primary claimed to be full
-	hostport string
-	dead bool
+	hostport  string
+	dead      bool
 }
 
 func NewClient(hostport string) (Client, error) {
@@ -46,7 +46,7 @@ func NewClient(hostport string) (Client, error) {
 	msg := NewClientJoin()
 	err5 := writeMsg(msg, client.conn)
 	if err5 != nil {
-		conn.Close(); 
+		conn.Close()
 		return nil, err5
 	}
 	return client, nil
@@ -196,7 +196,7 @@ func (c *client) Read(path string, offset int, length int) ([]byte, error) {
 }
 
 func (c *client) RecordAppend(path string, data []byte) error {
-		// check whether file open?
+	// check whether file open?
 	if _, ok := c.fileMap[path]; !ok {
 		return errors.New("recordAppend fail file not open")
 	}

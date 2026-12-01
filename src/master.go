@@ -30,16 +30,16 @@ type master struct {
 	ln              net.Listener
 	fileMap         map[string]*file                //map[file name/path] --> file info
 	chunkServers    map[string]*chunkServerMetadata //map["host:port"] --> chunkserver info
-	chunkHandleMap 	map[uint64]*chunkhandleStruct
+	chunkHandleMap  map[uint64]*chunkhandleStruct
 	nextChunkHandle uint64 // used for distributing chunks to chunkservers
 
-	leaseDur time.Duration
+	leaseDur    time.Duration
 	leaseMargin time.Duration
 }
 
 type file struct {
 	name            string
-	size            uint64 // update whenever we append sth to the file
+	size            uint64               // update whenever we append sth to the file
 	chunkhandlelist []*chunkhandleStruct // map from each chunk identifier to 3 chunk servers
 }
 
@@ -48,19 +48,19 @@ type chunkhandleStruct struct {
 	cs1         string
 	cs2         string
 	cs3         string
-	version int // version number for stale chunk
-	primary string // set which is the primary replica for this chunk
-	leaseTime time.Time 
-	pending map[string]bool // replicas still being copied; not readable, never primary
+	version     int    // version number for stale chunk
+	primary     string // set which is the primary replica for this chunk
+	leaseTime   time.Time
+	pending     map[string]bool // replicas still being copied; not readable, never primary
 }
 
 type chunkServerMetadata struct {
-	mu sync.Mutex
-	addr string //"host:port" that clients dial
-	conn net.Conn
-	chunkHandleMapCS map[uint64]*chunkhandleStruct //maps chunkhandle to the struct
-	CSchunkHandleList map[uint64]int //maps chunkhandle to version (sent from chunkserver)
-	stopHeartbeats chan bool	//close channel when we stop sending heartbeats
+	mu                sync.Mutex
+	addr              string //"host:port" that clients dial
+	conn              net.Conn
+	chunkHandleMapCS  map[uint64]*chunkhandleStruct //maps chunkhandle to the struct
+	CSchunkHandleList map[uint64]int                //maps chunkhandle to version (sent from chunkserver)
+	stopHeartbeats    chan bool                     //close channel when we stop sending heartbeats
 }
 
 // create new master
@@ -141,11 +141,11 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	m.mu.Lock()
 	cs := &chunkServerMetadata{
-		addr: addr, 
-		conn: conn,
-		chunkHandleMapCS: make(map[uint64]*chunkhandleStruct),
+		addr:              addr,
+		conn:              conn,
+		chunkHandleMapCS:  make(map[uint64]*chunkhandleStruct),
 		CSchunkHandleList: make(map[uint64]int),
-		stopHeartbeats: make(chan bool),
+		stopHeartbeats:    make(chan bool),
 	}
 	m.chunkServers[addr] = cs
 	m.mu.Unlock()
@@ -205,7 +205,7 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 		// receive HB from cs
 		receivedlist := msg.ChunkHandleList
 		versionlist := msg.VersionList
-		if len(versionlist) != len(receivedlist){ //bad heartbeat
+		if len(versionlist) != len(receivedlist) { //bad heartbeat
 			continue
 		}
 		cs.mu.Lock()
@@ -229,14 +229,14 @@ func (m *master) sendHeartbeats(conn net.Conn, cs *chunkServerMetadata) {
 			m.mu.Lock()
 			cs.mu.Lock()
 			//get all deleted chunkHandles, reset list
-			for chunkHandle := range cs.CSchunkHandleList{
+			for chunkHandle := range cs.CSchunkHandleList {
 				_, ok := cs.chunkHandleMapCS[chunkHandle]
 				if !ok {
 					chunkHandleList = append(chunkHandleList, chunkHandle)
 					dbg("GC: tell %s to delete chunk %d", cs.addr, chunkHandle)
 				}
 			}
-			clear(cs.CSchunkHandleList) 
+			clear(cs.CSchunkHandleList)
 			m.mu.Unlock()
 
 			msg := NewHB(chunkHandleList, nil, "")
@@ -250,7 +250,7 @@ func (m *master) sendHeartbeats(conn net.Conn, cs *chunkServerMetadata) {
 	}
 }
 
-//listen for client requests
+// listen for client requests
 func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 	for {
 		payload, err := reader.ReadBytes('\n')
@@ -290,7 +290,7 @@ func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 			m.mu.Lock()
 			//delete everything
 			f, ok := m.fileMap[msg.Name]
-			if ok{
+			if ok {
 				for _, chunkhandle := range f.chunkhandlelist {
 					delete(m.chunkHandleMap, chunkhandle.chunkhandle)
 					cs1, ok1 := m.chunkServers[chunkhandle.cs1]
@@ -573,7 +573,7 @@ func (m *master) reassignChunkLocked(handle uint64, hs *chunkhandleStruct, dead 
 			break
 		}
 	}
-	// copy to a cs that does not have the chunk 
+	// copy to a cs that does not have the chunk
 	newAddr := ""
 	for a := range m.chunkServers {
 		if a != hs.cs1 && a != hs.cs2 && a != hs.cs3 {
@@ -627,7 +627,9 @@ func (m *master) handleReplicaReady(addr string, msg *Message) {
 		return
 	}
 	delete(hs.pending, addr)
-	if msg.Err == "" { dbg("replica of chunk %d on %s is READY", msg.ChunkHandle, addr) }
+	if msg.Err == "" {
+		dbg("replica of chunk %d on %s is READY", msg.ChunkHandle, addr)
+	}
 	var job reassignJob
 	retry := false
 	if msg.Err != "" {

@@ -1,15 +1,15 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"testing"
 	"time"
-	"errors"
-	"bufio"
-	"io"
 )
 
 // ---------------------------------------------------------------------------
@@ -761,7 +761,7 @@ func setLease(t *testing.T, d, margin time.Duration) {
 	leaseDuration, leaseMargin = d, margin
 	t.Cleanup(func() { leaseDuration, leaseMargin = oldD, oldM })
 }
- 
+
 // appendCluster starts a master, n chunkservers and one client with path
 // created and opened.
 func appendCluster(t *testing.T, n int, path string) (*master, string, []*chunkServer, Client) {
@@ -776,7 +776,7 @@ func appendCluster(t *testing.T, n int, path string) (*master, string, []*chunkS
 	mustOK(t, c.Open(path), "open "+path)
 	return m, addr, css, c
 }
- 
+
 // chunkMeta returns a copy of the master's metadata for chunk idx of path.
 func chunkMeta(t *testing.T, m *master, path string, idx int) chunkhandleStruct {
 	t.Helper()
@@ -788,7 +788,7 @@ func chunkMeta(t *testing.T, m *master, path string, idx int) chunkhandleStruct 
 	}
 	return *f.chunkhandlelist[idx]
 }
- 
+
 func numChunks(m *master, path string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -797,7 +797,7 @@ func numChunks(m *master, path string) int {
 	}
 	return 0
 }
- 
+
 // chunkContent returns a copy of the bytes cs stores for handle (nil if it
 // does not have the chunk).
 func chunkContent(cs *chunkServer, handle uint64) []byte {
@@ -810,7 +810,7 @@ func chunkContent(cs *chunkServer, handle uint64) []byte {
 	c := &cs.disk[i]
 	return append([]byte(nil), c.content[:c.size]...)
 }
- 
+
 // csByAddr finds the chunkserver the master knows as addr.
 func csByAddr(t *testing.T, m *master, css []*chunkServer, addr string) *chunkServer {
 	t.Helper()
@@ -822,27 +822,27 @@ func csByAddr(t *testing.T, m *master, css []*chunkServer, addr string) *chunkSe
 	t.Fatalf("no chunkserver with address %s", addr)
 	return nil
 }
- 
+
 // record returns a recognizable n-byte record: every byte is fill.
 func record(n int, fill byte) []byte {
 	return bytes.Repeat([]byte{fill}, n)
 }
- 
+
 // ---------------------------------------------------------------------------
 // RecordAppend: normal operation
 // ---------------------------------------------------------------------------
- 
+
 // Appends are visible through Read, in order. Every replica must already hold
 // the data when RecordAppend returns (the primary waits for its secondaries).
 func TestAppendThenRead(t *testing.T) {
 	m, _, css, c := appendCluster(t, 3, "f")
- 
+
 	recs := [][]byte{[]byte("hello "), []byte("gfs "), []byte("world")}
 	var want []byte
 	for _, r := range recs {
 		mustOK(t, appendRetry(t, c, "f", r), "append "+string(r))
 		want = append(want, r...)
- 
+
 		// Checked right after the call returns, with no waiting.
 		h := chunkMeta(t, m, "f", 0).chunkhandle
 		for i, cs := range css {
@@ -853,17 +853,17 @@ func TestAppendThenRead(t *testing.T) {
 	}
 	mustRead(t, c, "f", 0, 1000, want)
 }
- 
+
 func TestAppendRequiresOpenFile(t *testing.T) {
 	_, addr := startMaster(t)
 	c := newTestClient(t, addr)
- 
+
 	err := c.RecordAppend("missing", []byte("x"))
 	mustFail(t, err, "append to a file that does not exist")
 	if errors.Is(err, ErrRetry) {
 		t.Fatalf("append to a missing file returned ErrRetry; retrying can never succeed")
 	}
- 
+
 	mustOK(t, c.Create("f"), "create")
 	err = c.RecordAppend("f", []byte("x")) // created but never opened
 	mustFail(t, err, "append to a file that is not open")
@@ -871,31 +871,31 @@ func TestAppendRequiresOpenFile(t *testing.T) {
 		t.Fatalf("append to an unopened file returned ErrRetry")
 	}
 }
- 
+
 // A record bigger than a whole chunk can never fit, so it must be a permanent
 // error, not ErrRetry (which would make callers retry forever).
 func TestAppendRecordTooLarge(t *testing.T) {
 	_, _, _, c := appendCluster(t, 3, "f")
 	mustOK(t, appendRetry(t, c, "f", []byte("small")), "small append")
- 
+
 	err := c.RecordAppend("f", record(chunkSize+1, 'x'))
 	mustFail(t, err, "append a record larger than a chunk")
 	if errors.Is(err, ErrRetry) {
 		t.Fatalf("too-large record returned ErrRetry; it should be a permanent error")
 	}
 }
- 
+
 // When a record does not fit, the primary pads the chunk on every replica and
 // the append lands in a new chunk.
 func TestAppendFillsChunkThenMovesToNext(t *testing.T) {
 	m, _, css, c := appendCluster(t, 3, "f")
- 
+
 	const recSize = 3000 // 3 fit in a 10000-byte chunk, the 4th does not
 	const n = 7
 	for i := 0; i < n; i++ {
 		mustOK(t, appendRetry(t, c, "f", record(recSize, byte('a'+i))), fmt.Sprintf("append %d", i))
 	}
- 
+
 	// 7 records, 3 per chunk -> chunks hold 3, 3, 1.
 	if got := numChunks(m, "f"); got != 3 {
 		t.Fatalf("file has %d chunks after %d appends of %d bytes, want 3", got, n, recSize)
@@ -923,23 +923,23 @@ func TestAppendFillsChunkThenMovesToNext(t *testing.T) {
 		t.Fatalf("records 3 and 6 should start chunks 1 and 2")
 	}
 }
- 
+
 // ---------------------------------------------------------------------------
 // RecordAppend: concurrency and replica consistency
 // ---------------------------------------------------------------------------
- 
+
 // Concurrent appends from many clients: every append succeeds, every record
 // is in the file at least once, and all replicas are byte-for-byte identical
 // (the primary picks each offset, secondaries write at that offset).
 func TestConcurrentAppendsReplicasIdentical(t *testing.T) {
 	m, addr, css, _ := appendCluster(t, 3, "f")
- 
+
 	const clients, perClient = 8, 10
 	cls := make([]Client, clients) // one client per goroutine
 	for i := range cls {
 		cls[i] = openedClient(t, addr, "f")
 	}
- 
+
 	var wg sync.WaitGroup
 	errs := make(chan error, clients*perClient)
 	for i := 0; i < clients; i++ {
@@ -959,7 +959,7 @@ func TestConcurrentAppendsReplicasIdentical(t *testing.T) {
 	for err := range errs {
 		t.Fatal(err)
 	}
- 
+
 	// All of this fits in one chunk.
 	if got := numChunks(m, "f"); got != 1 {
 		t.Fatalf("expected 1 chunk, got %d", got)
@@ -979,21 +979,21 @@ func TestConcurrentAppendsReplicasIdentical(t *testing.T) {
 		}
 	}
 }
- 
+
 // ---------------------------------------------------------------------------
 // RecordAppend: leases
 // ---------------------------------------------------------------------------
- 
+
 // While the lease is valid, the master must not grant a new one: same primary,
 // same version.
 func TestAppendReusesValidLease(t *testing.T) {
 	m, _, _, c := appendCluster(t, 3, "f")
- 
+
 	mustOK(t, appendRetry(t, c, "f", []byte("a")), "first append")
 	first := chunkMeta(t, m, "f", 0)
 	mustOK(t, appendRetry(t, c, "f", []byte("b")), "second append")
 	second := chunkMeta(t, m, "f", 0)
- 
+
 	if first.primary == "" {
 		t.Fatalf("no primary recorded after an append")
 	}
@@ -1002,31 +1002,31 @@ func TestAppendReusesValidLease(t *testing.T) {
 			first.primary, first.version, second.primary, second.version)
 	}
 }
- 
+
 // After the lease expires, the next append gets a new lease and the version
 // number goes up.
 func TestAppendNewLeaseAfterExpiry(t *testing.T) {
 	setLease(t, 200*time.Millisecond, 50*time.Millisecond)
 	m, _, _, c := appendCluster(t, 3, "f")
- 
+
 	mustOK(t, appendRetry(t, c, "f", []byte("a")), "first append")
 	v1 := chunkMeta(t, m, "f", 0).version
- 
+
 	time.Sleep(leaseDuration + leaseMargin + 100*time.Millisecond) // lease is now expired
 	mustOK(t, appendRetry(t, c, "f", []byte("b")), "append after expiry")
 	v2 := chunkMeta(t, m, "f", 0).version
- 
+
 	if v2 != v1+1 {
 		t.Fatalf("version %d before expiry, %d after; want it to go up by 1", v1, v2)
 	}
 	mustRead(t, c, "f", 0, 10, []byte("ab"))
 }
- 
+
 // Only the primary may accept an append; a secondary must refuse it.
 func TestSecondaryRejectsAppend(t *testing.T) {
 	m, _, css, c := appendCluster(t, 3, "f")
 	mustOK(t, appendRetry(t, c, "f", []byte("a")), "first append")
- 
+
 	meta := chunkMeta(t, m, "f", 0)
 	var secondary string
 	for _, a := range []string{meta.cs1, meta.cs2, meta.cs3} {
@@ -1036,7 +1036,7 @@ func TestSecondaryRejectsAppend(t *testing.T) {
 		}
 	}
 	_ = csByAddr(t, m, css, secondary) // make sure it is one of ours
- 
+
 	conn, err := dial(secondary)
 	if err != nil {
 		t.Fatal(err)
@@ -1054,21 +1054,21 @@ func TestSecondaryRejectsAppend(t *testing.T) {
 	}
 	mustRead(t, c, "f", 0, 100, []byte("a")) // nothing was written
 }
- 
+
 // ---------------------------------------------------------------------------
 // RecordAppend: failures
 // ---------------------------------------------------------------------------
- 
+
 // If the primary crashes, appends fail until its lease expires, then the
 // master picks a new primary and appends succeed again. No data is lost.
 func TestAppendPrimaryCrashFailover(t *testing.T) {
 	setLease(t, 300*time.Millisecond, 100*time.Millisecond)
 	m, _, css, c := appendCluster(t, 3, "f")
- 
+
 	mustOK(t, appendRetry(t, c, "f", []byte("before")), "append before crash")
 	old := chunkMeta(t, m, "f", 0).primary
 	csByAddr(t, m, css, old).stopCS()
- 
+
 	mustOK(t, appendRetry(t, c, "f", []byte("after")), "append after primary crash")
 	newPrimary := chunkMeta(t, m, "f", 0).primary
 	if newPrimary == old {
@@ -1076,14 +1076,14 @@ func TestAppendPrimaryCrashFailover(t *testing.T) {
 	}
 	mustRead(t, c, "f", 0, 100, []byte("beforeafter"))
 }
- 
+
 // If a secondary crashes, once the master notices, appends must succeed again
 // without waiting for the lease to expire.
 func TestAppendSecondaryCrash(t *testing.T) {
- 
+
 	m, _, css, c := appendCluster(t, 3, "f")
 	mustOK(t, appendRetry(t, c, "f", []byte("before")), "append before crash")
- 
+
 	meta := chunkMeta(t, m, "f", 0)
 	var secondary string
 	for _, a := range []string{meta.cs1, meta.cs2, meta.cs3} {
@@ -1096,13 +1096,13 @@ func TestAppendSecondaryCrash(t *testing.T) {
 	eventually(t, 4*heartbeatTimeout, "master to notice the crash", func() bool {
 		return numChunkServers(m) == 2
 	})
- 
+
 	// The default lease is 60s, so this only passes if the primary stops
 	// forwarding to the dead secondary.
 	mustOK(t, appendRetry(t, c, "f", []byte("after")), "append after secondary crash")
 	mustRead(t, c, "f", 0, 100, []byte("beforeafter"))
 }
- 
+
 // ---------------------------------------------------------------------------
 // Extra helpers
 // ---------------------------------------------------------------------------
@@ -1970,11 +1970,12 @@ func requireIdentical(t *testing.T, handle uint64, replicas []*chunkServer) {
 
 // flakyLink is a TCP proxy that sits on one primary->secondary replication
 // link. Modes:
-//   "pass"    forward the message and relay the reply
-//   "drop"    close the connection; the message never reaches the secondary
-//   "dropAck" the secondary applies the message, but its reply is swallowed
-//   "dup"     the network delivers the message to the secondary twice
-//   "delay"   hold the message for a while, then forward it
+//
+//	"pass"    forward the message and relay the reply
+//	"drop"    close the connection; the message never reaches the secondary
+//	"dropAck" the secondary applies the message, but its reply is swallowed
+//	"dup"     the network delivers the message to the secondary twice
+//	"delay"   hold the message for a while, then forward it
 type flakyLink struct {
 	ln     net.Listener
 	target string

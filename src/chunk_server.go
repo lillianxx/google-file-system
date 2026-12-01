@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	chunkSize = 10000
+	chunkSize  = 10000
 	rpcTimeout = 5 * time.Second
 	// leaseTimeoutMillis = 60000
 )
@@ -24,18 +24,18 @@ type chunkServer struct {
 	ln   net.Listener  // listen for client connection
 	done chan struct{} // exit goroutine
 
-	offsetMap map[uint64]int // mapping chunkhandle to diskoffset
-	disk      []chunk        // slice of chunk
-	leaseDur time.Duration
+	offsetMap   map[uint64]int // mapping chunkhandle to diskoffset
+	disk        []chunk        // slice of chunk
+	leaseDur    time.Duration
 	appendLocks map[uint64]*sync.Mutex
 }
 
 type chunk struct {
-	content [chunkSize]byte // each chunk contains an fixed size of bytes
-	size    int             // keep track of the size of the chunk, how many byte did it write
-	version int				//
+	content         [chunkSize]byte // each chunk contains an fixed size of bytes
+	size            int             // keep track of the size of the chunk, how many byte did it write
+	version         int             //
 	leaseExpireTime time.Time
-	secondaries []string	//addrs of secondaries
+	secondaries     []string //addrs of secondaries
 }
 
 func newChunkServer(hostport string, port int) (*chunkServer, error) {
@@ -43,7 +43,7 @@ func newChunkServer(hostport string, port int) (*chunkServer, error) {
 		done:      make(chan struct{}),
 		offsetMap: make(map[uint64]int),
 		disk:      make([]chunk, 0),
-		leaseDur: leaseDuration,
+		leaseDur:  leaseDuration,
 	}
 
 	// open up listener
@@ -73,15 +73,15 @@ func newChunkServer(hostport string, port int) (*chunkServer, error) {
 	msg := NewCSJoin(port)
 	msgByte, err4 := json.Marshal(msg)
 	if err4 != nil {
-		ln.Close(); 
-		conn.Close(); 
+		ln.Close()
+		conn.Close()
 		return nil, err4
 	}
 	msgByte = append(msgByte, '\n')
 	_, err5 := conn.Write(msgByte)
 	if err5 != nil {
-		ln.Close(); 
-		conn.Close(); 
+		ln.Close()
+		conn.Close()
 		return nil, err5
 	}
 
@@ -94,21 +94,21 @@ func newChunkServer(hostport string, port int) (*chunkServer, error) {
 	return cs, nil
 }
 
-func (cs *chunkServer) listenMaster(){
+func (cs *chunkServer) listenMaster() {
 	reader := bufio.NewReader(cs.conn)
-	
+
 	for {
 		msg, err1 := readMsg(reader)
-		if err1 != nil{
+		if err1 != nil {
 			return
 		}
 
 		msgType := msg.Type
-		switch msgType{
+		switch msgType {
 		case HB:
 			toDelete := msg.ChunkHandleList
 			cs.mu.Lock()
-			for _, handle := range toDelete{
+			for _, handle := range toDelete {
 				delete(cs.offsetMap, handle)
 				dbg("GC: deleted chunk %d", handle)
 			}
@@ -124,7 +124,7 @@ func (cs *chunkServer) listenMaster(){
 			cs.offsetMap[msg.ChunkHandle] = diskOffset
 			newChunk := chunk{
 				content: [chunkSize]byte{},
-				size: 0,
+				size:    0,
 			}
 			cs.disk = append(cs.disk, newChunk)
 			cs.mu.Unlock()
@@ -137,7 +137,7 @@ func (cs *chunkServer) listenMaster(){
 				continue
 			}
 			chunk := &cs.disk[chunkoffset]
-			
+
 			//check if it's the primary
 			_, portstr, err := net.SplitHostPort(addrlist[0])
 			if err != nil {
@@ -150,14 +150,14 @@ func (cs *chunkServer) listenMaster(){
 				continue
 			}
 
-			if (port == cs.port){
+			if port == cs.port {
 				// debug print!
 				dbg("I am PRIMARY for chunk %d (v%d), secondaries %v", msg.ChunkHandle, msg.VersionNum, addrlist[1:])
 				chunk.leaseExpireTime = time.Now().Add(cs.leaseDur)
 				chunk.secondaries = addrlist[1:]
-			} else{
+			} else {
 				dbg("I am secondary for chunk %d (v%d), primary %s", msg.ChunkHandle, msg.VersionNum, addrlist[0])
-				chunk.leaseExpireTime = time.Time{}   // 不是 primary, 如果以前是，现在也不是了
+				chunk.leaseExpireTime = time.Time{} // 不是 primary, 如果以前是，现在也不是了
 			}
 
 			chunk.version = msg.VersionNum
@@ -181,7 +181,7 @@ func (cs *chunkServer) heartbeat() {
 			var versionList []int
 
 			cs.mu.Lock()
-			for chunkHandle, offset := range cs.offsetMap{
+			for chunkHandle, offset := range cs.offsetMap {
 				chunkHandleList = append(chunkHandleList, chunkHandle)
 				versionList = append(versionList, cs.disk[offset].version)
 			}
@@ -206,7 +206,7 @@ func (cs *chunkServer) listenClient() {
 	}
 }
 
-//not always client, could be a primary chunk server
+// not always client, could be a primary chunk server
 func (cs *chunkServer) handleClient(conn net.Conn) {
 	defer conn.Close()
 	conn.SetReadDeadline(time.Now().Add(rpcTimeout))
@@ -215,7 +215,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 	if err1 != nil {
 		return
 	}
-	switch msg.Type{
+	switch msg.Type {
 	case ReadRequestCS:
 		chunkHandle := msg.ChunkHandle
 		chunkOffset := msg.Offset
@@ -333,7 +333,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 			cs.offsetMap[chunkhandle] = chunkoffset
 		}
 		chunk := &cs.disk[chunkoffset]
-		
+
 		if msg.Pad {
 			chunk.size = chunkSize
 		} else {
@@ -452,7 +452,7 @@ func (cs *chunkServer) pullChunk(from string, handle uint64) error {
 	return cs.applyChunk(reply)
 }
 
-//should this be an infinite for loop? to keep trying to write the multicast message also the error msg isn't used at all oops
+// should this be an infinite for loop? to keep trying to write the multicast message also the error msg isn't used at all oops
 func (cs *chunkServer) writeMulticastMsg(msg *Message, addr1 string) error {
 	conn, err := net.DialTimeout("tcp", addr1, 500*time.Millisecond)
 	if err != nil {

@@ -10,38 +10,38 @@ import (
 type MsgType int
 
 const (
-	ClientJoin MsgType = iota // client->master
-	CSJoin // cs->master
-	Create // client->master
-	Delete // client->master
-	Open // client->master
-	HB // cs <-> master
-	CreateChunk // master -> cs
-	
-	ReadRequestM // client -> master
-	ReadReplyM // master -> client
+	ClientJoin  MsgType = iota // client->master
+	CSJoin                     // cs->master
+	Create                     // client->master
+	Delete                     // client->master
+	Open                       // client->master
+	HB                         // cs <-> master
+	CreateChunk                // master -> cs
+
+	ReadRequestM  // client -> master
+	ReadReplyM    // master -> client
 	ReadRequestCS // client -> cs
-	ReadReplyCS // cs -> client
+	ReadReplyCS   // cs -> client
 
-	RARequestM	// client -> master
-	RAReplyM	// master -> client
-	RAUnicast	// client -> cs
-	RAMulticast	//cs -> cs
-	RAAck		//cs -> cs
-	BroadcastLease	//master -> cs
-	RenewLease		//cs -> master
+	RARequestM     // client -> master
+	RAReplyM       // master -> client
+	RAUnicast      // client -> cs
+	RAMulticast    //cs -> cs
+	RAAck          //cs -> cs
+	BroadcastLease //master -> cs
+	RenewLease     //cs -> master
 
-	ReassignChunk 	//master -> cs
-	RequestChunk 	//cs -> cs
-	GiveChunk		//cs -> cs
-	ReplicaReady	//cs -> master, reply to ReassignChunk (Err != "" means the copy failed)
+	ReassignChunk //master -> cs
+	RequestChunk  //cs -> cs
+	GiveChunk     //cs -> cs
+	ReplicaReady  //cs -> master, reply to ReassignChunk (Err != "" means the copy failed)
 )
 
 const (
 	IndexOutOfRange = "index out of range"
 	FileNotFound    = "file not found"
-	ChunkFull = "chunk full"
-	RecordTooLarge = "record larger than a chunk"
+	ChunkFull       = "chunk full"
+	RecordTooLarge  = "record larger than a chunk"
 )
 
 type Message struct {
@@ -49,18 +49,18 @@ type Message struct {
 	Port            int      // cs join
 	Name            string   // create delete open readrequestm
 	ChunkHandleList []uint64 // hb
-	VersionList		[]int // hb
+	VersionList     []int    // hb
 	ChunkIndex      int      // readrequestM
 	ChunkHandle     uint64   // createchunk, readreplyM read readrequestCS, RAReplyM, uni/multicast, lease, reassignChunk, requestChunk
 	Offset          int      // readrequestCS this is the offset inside the chunk
 	Length          int      // readrequestCS, giveChunk
 	Data            []byte   // length is equal to length field (readreplyCS), giveChunk
 	ChunkLocations  []string // readreplyM
-	CSAddr			[]string // RAReply, braodcastLease
-	Pad				bool	 // RAMulticast
-	VersionNum		int		 // broadcastLease, giveChunk
-	ChunkFull 		bool // RARequestM when this chunk if full ask for a new one
-	RqFrom 			string //reassignChunk
+	CSAddr          []string // RAReply, braodcastLease
+	Pad             bool     // RAMulticast
+	VersionNum      int      // broadcastLease, giveChunk
+	ChunkFull       bool     // RARequestM when this chunk if full ask for a new one
+	RqFrom          string   //reassignChunk
 	Err             string   // for create delete open hb replies RAAck
 }
 
@@ -105,7 +105,7 @@ func NewHB(chunkHandleList []uint64, versionList []int, err string) *Message {
 	return &Message{
 		Type:            HB,
 		ChunkHandleList: chunkHandleList,
-		VersionList: 	versionList,
+		VersionList:     versionList,
 		Err:             err,
 	}
 }
@@ -158,27 +158,27 @@ func NewRARequestM(name string) *Message {
 	}
 }
 
-func NewRAReplyM(csaddr []string,  chunkHandle uint64) *Message {
+func NewRAReplyM(csaddr []string, chunkHandle uint64) *Message {
 	return &Message{
-		Type: RAReplyM,
-		CSAddr: csaddr,
+		Type:        RAReplyM,
+		CSAddr:      csaddr,
 		ChunkHandle: chunkHandle,
 	}
 }
 
 func NewRAUnicast(data []byte, chunkHandle uint64) *Message {
 	return &Message{
-		Type: RAUnicast,
-		Data: data,
+		Type:        RAUnicast,
+		Data:        data,
 		ChunkHandle: chunkHandle,
 	}
 }
 
 func NewRAMulticast(pad bool, data []byte, chunkHandle uint64) *Message {
 	return &Message{
-		Type: RAMulticast,
-		Pad: pad,
-		Data: data,
+		Type:        RAMulticast,
+		Pad:         pad,
+		Data:        data,
 		ChunkHandle: chunkHandle,
 	}
 }
@@ -186,48 +186,48 @@ func NewRAMulticast(pad bool, data []byte, chunkHandle uint64) *Message {
 func NewRAAck(err string) *Message {
 	return &Message{
 		Type: RAAck,
-		Err: err,
+		Err:  err,
 	}
 }
 
 func NewBroadcastLease(csaddr []string, chunkHandle uint64, versionNum int) *Message {
 	return &Message{
-		Type: BroadcastLease,
-		CSAddr: csaddr, 
+		Type:        BroadcastLease,
+		CSAddr:      csaddr,
 		ChunkHandle: chunkHandle,
-		VersionNum: versionNum,
+		VersionNum:  versionNum,
 	}
 }
 
 func NewRenewLease(chunkHandle uint64) *Message {
 	return &Message{
-		Type: RenewLease,
+		Type:        RenewLease,
 		ChunkHandle: chunkHandle,
 	}
 }
 
 func NewReassignChunk(rqfrom string, chunkHandle uint64) *Message {
 	return &Message{
-		Type: ReassignChunk,
-		RqFrom: rqfrom,
+		Type:        ReassignChunk,
+		RqFrom:      rqfrom,
 		ChunkHandle: chunkHandle,
 	}
 }
 
 func NewRequestChunk(chunkHandle uint64) *Message {
 	return &Message{
-		Type: RequestChunk,
+		Type:        RequestChunk,
 		ChunkHandle: chunkHandle,
 	}
 }
 
 func NewGiveChunk(handle uint64, data []byte, versionNum int, size int) *Message {
 	return &Message{
-		Type: GiveChunk,
+		Type:        GiveChunk,
 		ChunkHandle: handle,
-		Data: data,
-		VersionNum: versionNum,
-		Length: size,
+		Data:        data,
+		VersionNum:  versionNum,
+		Length:      size,
 	}
 }
 
