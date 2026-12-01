@@ -139,6 +139,8 @@ EOF
 client B <<EOF 
 open $FILE
 read $FILE 0 100
+close $FILE
+read $FILE 0 100
 EOF
 say "Master allocated a chunk on 3 chunkservers and granted a lease; one of them printed PRIMARY."
 

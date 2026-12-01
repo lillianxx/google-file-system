@@ -81,6 +81,8 @@ func runClientREPL(c Client, name string) {
 			err = c.Open(f[1])
 		case "delete":
 			err = c.Delete(f[1])
+		case "close":
+			err = c.Close(f[1])
 		case "append":
 			err = appendWithRetry(c, f[1], []byte(strings.Join(f[2:], " ")+"\n"))
 		case "read":
