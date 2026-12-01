@@ -150,10 +150,13 @@ func (cs *chunkServer) listenMaster(){
 			}
 
 			if (port == cs.port){
+				// debug print!
+				dbg("I am PRIMARY for chunk %d (v%d), secondaries %v", msg.ChunkHandle, msg.VersionNum, addrlist[1:])
 				chunk.leaseExpireTime = time.Now().Add(cs.leaseDur)
 				chunk.secondaries = addrlist[1:]
 			} else{
-				chunk.leaseExpireTime = time.Time{}   // 不是 primary（如果以前是，现在也不是了）
+				dbg("I am secondary for chunk %d (v%d), primary %s", msg.ChunkHandle, msg.VersionNum, addrlist[0])
+				chunk.leaseExpireTime = time.Time{}   // 不是 primary, 如果以前是，现在也不是了
 			}
 
 			chunk.version = msg.VersionNum
@@ -291,6 +294,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		for _, addr := range secondaries {
 			if err := cs.writeMulticastMsg(fwd, addr); err != nil {
 				secondaryFailed = true
+				dbg("[primary] forward chunk %d to %s FAILED: %v", handle, addr, err)
 			}
 		}
 
@@ -304,12 +308,15 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		case pad:
 			cs.disk[idx].size = chunkSize
 			reply = ChunkFull
+			dbg("[primary] chunk %d full: padded, reply ChunkFull", handle)
 		case secondaryFailed:
 			reply = "secondary failed" // primary unchanged: retry reuses this offset
+			dbg("[primary] chunk %d: not committing, client will retry offset %d", handle, offset)
 		default:
 			c := &cs.disk[idx]
 			copy(c.content[offset:], msg.Data)
 			c.size = offset + n
+			dbg("[primary] chunk %d: committed %dB at offset %d", handle, n, offset)
 		}
 		cs.mu.Unlock()
 		writeMsg(NewRAAck(reply), conn)
@@ -342,6 +349,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 			}
 		}
 		cs.mu.Unlock()
+		dbg("[secondary] chunk %d: pad=%v wrote %dB at offset %d", chunkhandle, msg.Pad, len(msg.Data), msg.Offset)
 		writeMsg(NewRAAck(""), conn)
 		conn.Close()
 	case RequestChunk: //send chunk to requesting chunkserver

@@ -155,6 +155,7 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 		conn.SetReadDeadline(time.Now().Add(heartbeatTimeout))
 		payload, err := reader.ReadBytes('\n')
 		if err != nil {
+			dbg("chunkserver %s is DEAD (%v)", addr, err)
 			m.mu.Lock()
 			delete(m.chunkServers, addr)
 			cs.mu.Lock()
@@ -556,6 +557,7 @@ func (m *master) reassignChunkLocked(handle uint64, hs *chunkhandleStruct, dead 
 	delete(hs.pending, dead)
 
 	if time.Now().Before(hs.leaseTime) {
+		dbg("chunk %d lost replica %q, lease still valid: defer copy", handle, dead)
 		*slot = ""
 		return reassignJob{}, false
 	}
@@ -590,6 +592,7 @@ func (m *master) reassignChunkLocked(handle uint64, hs *chunkhandleStruct, dead 
 	}
 	hs.pending[newAddr] = true
 	*slot = newAddr
+	dbg("re-replicate chunk %d: %s -> %s (pending)", handle, from, newAddr)
 	return reassignJob{handle: handle, newAddr: newAddr, from: from}, true
 }
 
@@ -621,6 +624,7 @@ func (m *master) handleReplicaReady(addr string, msg *Message) {
 		return
 	}
 	delete(hs.pending, addr)
+	if msg.Err == "" { dbg("replica of chunk %d on %s is READY", msg.ChunkHandle, addr) }
 	var job reassignJob
 	retry := false
 	if msg.Err != "" {
