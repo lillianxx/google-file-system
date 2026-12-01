@@ -432,6 +432,7 @@ func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 				lastChunkMetaData.primary = newPrimary
 				lastChunkMetaData.leaseTime = time.Now().Add(m.leaseDur + m.leaseMargin)
 				grantNew = true
+				dbg("grant lease: chunk %d v%d primary=%s", chunkHandle, lastChunkMetaData.version, newPrimary)
 			}
 
 			// CSAddr：idx0=primary idx1 2 = secondary
