@@ -110,6 +110,7 @@ func (cs *chunkServer) listenMaster(){
 			cs.mu.Lock()
 			for _, handle := range toDelete{
 				delete(cs.offsetMap, handle)
+				dbg("GC: deleted chunk %d", handle)
 			}
 			cs.mu.Unlock()
 		case CreateChunk:
@@ -308,7 +309,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		case pad:
 			cs.disk[idx].size = chunkSize
 			reply = ChunkFull
-			dbg("[primary] chunk %d full: padded, reply ChunkFull", handle)
+			dbg("[primary] chunk %d full: padded %dB (offset %d to %d), reply ChunkFull", handle, chunkSize-offset, offset, chunkSize)
 		case secondaryFailed:
 			reply = "secondary failed" // primary unchanged: retry reuses this offset
 			dbg("[primary] chunk %d: not committing, client will retry offset %d", handle, offset)
@@ -349,7 +350,11 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 			}
 		}
 		cs.mu.Unlock()
-		dbg("[secondary] chunk %d: pad=%v wrote %dB at offset %d", chunkhandle, msg.Pad, len(msg.Data), msg.Offset)
+		if msg.Pad {
+			dbg("[secondary] chunk %d: padded to %d bytes", chunkhandle, chunkSize)
+		} else {
+			dbg("[secondary] chunk %d: wrote %dB at offset %d", chunkhandle, len(msg.Data), msg.Offset)
+		}
 		writeMsg(NewRAAck(""), conn)
 		conn.Close()
 	case RequestChunk: //send chunk to requesting chunkserver

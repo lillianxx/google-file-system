@@ -233,6 +233,7 @@ func (m *master) sendHeartbeats(conn net.Conn, cs *chunkServerMetadata) {
 				_, ok := cs.chunkHandleMapCS[chunkHandle]
 				if !ok {
 					chunkHandleList = append(chunkHandleList, chunkHandle)
+					dbg("GC: tell %s to delete chunk %d", cs.addr, chunkHandle)
 				}
 			}
 			clear(cs.CSchunkHandleList) 
@@ -557,7 +558,9 @@ func (m *master) reassignChunkLocked(handle uint64, hs *chunkhandleStruct, dead 
 	delete(hs.pending, dead)
 
 	if time.Now().Before(hs.leaseTime) {
-		dbg("chunk %d lost replica %q, lease still valid: defer copy", handle, dead)
+		if dead != "" {
+			dbg("chunk %d lost replica %q, lease still valid: defer copy", handle, dead)
+		}
 		*slot = ""
 		return reassignJob{}, false
 	}
