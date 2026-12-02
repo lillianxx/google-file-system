@@ -369,6 +369,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		}
 		chunk := cs.disk[offset]
 		msg := NewGiveChunk(handle, chunk.content[:chunk.size], chunk.version, chunk.size) //might be 1 off
+		dbg("re-replication: sending chunk %d (%d bytes, v%d) to another chunkserver", handle, chunk.size, chunk.version)
 		err2 := writeMsg(msg, conn)
 		if err2 != nil {
 			conn.Close()
@@ -425,9 +426,15 @@ func (cs *chunkServer) appendLock(handle uint64) *sync.Mutex {
 // fetchChunk copies a chunk from another chunkserver and tells the master
 // whether it worked.
 func (cs *chunkServer) fetchChunk(from string, handle uint64) {
+	dbg("re-replication: fetching chunk %d from %s", handle, from)
 	errStr := ""
 	if err := cs.pullChunk(from, handle); err != nil {
 		errStr = err.Error()
+	}
+	if errStr == "" {
+		dbg("re-replication: got chunk %d, reporting READY to master", handle)
+	} else {
+		dbg("re-replication: copy of chunk %d failed: %s", handle, errStr)
 	}
 	writeMsg(NewReplicaReady(handle, errStr), cs.conn)
 }

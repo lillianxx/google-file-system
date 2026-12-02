@@ -17,7 +17,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/gfs"
 LOG="$ROOT/demo_logs"
 MASTER_PORT=9000
-CS_PORTS="9001 9002 9003 9004"
+CS_PORTS="9001 9002 9003 9004 9005"
 LEASE_SEC=6
 LEASE="${LEASE_SEC}s"
 FILE=/demo/log
@@ -143,6 +143,7 @@ close $FILE
 read $FILE 0 100
 EOF
 say "Master allocated a chunk on 3 chunkservers and granted a lease; one of them printed PRIMARY."
+dump
 
 # ---------------------------------------------------------------------------
 # Scene 2: concurrent appends
@@ -180,6 +181,7 @@ big $FILE 6000
 read $FILE 9960 80
 EOF
 say "The read crosses the chunk boundary: padding (\\x00) at the end of chunk 0, then the record in chunk 1."
+dump
 
 # ---------------------------------------------------------------------------
 # Scene 4: primary crash while a client keeps appending
