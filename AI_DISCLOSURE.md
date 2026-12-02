@@ -77,7 +77,7 @@ Andrew ID: lillianx
 - [x] Debugging assistance
 - [ ] Agent-based code generation
 - [x] Test case generation
-- [ ] Documentation / comments
+- [x] Documentation / comments
 - [ ] Conceptual explanation / brainstorming
 - [ ] Other (specify in Section 4)
 
