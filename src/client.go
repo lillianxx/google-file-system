@@ -52,11 +52,6 @@ func NewClient(hostport string) (Client, error) {
 	return client, nil
 }
 
-// To kill client?
-func (c *client) StopClient(hostport string, initialSeqNum int) (Client, error) {
-	return nil, errors.New("not yet implemented")
-}
-
 func (c *client) Create(path string) error {
 	msg := NewCreate(path, "")
 
@@ -77,7 +72,7 @@ func (c *client) Delete(path string) error {
 		return errors.New("delete failed")
 	}
 
-	//Close this file if the client has it open?
+	//Close this file if the client has it open
 	delete(c.fileMap, path)
 	return nil
 }
@@ -100,8 +95,8 @@ func (c *client) Open(path string) error {
 	if err3 != nil || m.Type != Open || m.Err != "" {
 		return errors.New("Open failed")
 	}
+	c.fileMap[path] = 1
 
-	c.fileMap[path] = 12345 //placeholder int
 	return nil
 }
 

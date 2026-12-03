@@ -2,10 +2,11 @@ package main
 
 // Client interface
 type Client interface {
-	// create an empty file. Returns an error if the request fails.
+	// Create an empty file. Returns an error if the request fails.
+	// To read/write, client still needs to call Open().
 	Create(path string) error
 
-	// delete an existing file. Returns an error if the request fails.
+	// Delete an existing file. Returns an error if the request fails.
 	Delete(path string) error
 
 	//open the file.
@@ -17,6 +18,6 @@ type Client interface {
 	//read the file.
 	Read(path string, offset int, length int) ([]byte, error)
 
-	//append content to the file
+	//append content to the file.
 	RecordAppend(path string, data []byte) error
 }

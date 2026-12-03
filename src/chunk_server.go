@@ -14,7 +14,6 @@ import (
 const (
 	chunkSize  = 10000
 	rpcTimeout = 5 * time.Second
-	// leaseTimeoutMillis = 60000
 )
 
 type chunkServer struct {
@@ -31,9 +30,9 @@ type chunkServer struct {
 }
 
 type chunk struct {
-	content         [chunkSize]byte // each chunk contains an fixed size of bytes
-	size            int             // keep track of the size of the chunk, how many byte did it write
-	version         int             //
+	content         [chunkSize]byte // each chunk contains a fixed number of bytes
+	size            int             // keep track of the size of the chunk, how many bytes it wrote
+	version         int
 	leaseExpireTime time.Time
 	secondaries     []string //addrs of secondaries
 }
@@ -94,6 +93,7 @@ func newChunkServer(hostport string, port int) (*chunkServer, error) {
 	return cs, nil
 }
 
+// Connects to master and listens for messages
 func (cs *chunkServer) listenMaster() {
 	reader := bufio.NewReader(cs.conn)
 
@@ -157,7 +157,7 @@ func (cs *chunkServer) listenMaster() {
 				chunk.secondaries = addrlist[1:]
 			} else {
 				dbg("I am secondary for chunk %d (v%d), primary %s", msg.ChunkHandle, msg.VersionNum, addrlist[0])
-				chunk.leaseExpireTime = time.Time{} // 不是 primary, 如果以前是，现在也不是了
+				chunk.leaseExpireTime = time.Time{}
 			}
 
 			chunk.version = msg.VersionNum
@@ -168,6 +168,7 @@ func (cs *chunkServer) listenMaster() {
 	}
 }
 
+// Sending heartbeats
 func (cs *chunkServer) heartbeat() {
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
@@ -196,6 +197,7 @@ func (cs *chunkServer) heartbeat() {
 	}
 }
 
+// Listen for connecting client/chunkservers
 func (cs *chunkServer) listenClient() {
 	for {
 		conn, err := cs.ln.Accept()
@@ -206,7 +208,7 @@ func (cs *chunkServer) listenClient() {
 	}
 }
 
-// not always client, could be a primary chunk server
+// Handle request based on message type recieved
 func (cs *chunkServer) handleClient(conn net.Conn) {
 	defer conn.Close()
 	conn.SetReadDeadline(time.Now().Add(rpcTimeout))
@@ -232,6 +234,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		content := cs.disk[diskOffset]
 		cs.mu.Unlock()
 
+		//get requested content
 		var end int
 		if chunkOffset+readlen > content.size {
 			end = content.size
@@ -334,6 +337,7 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		}
 		chunk := &cs.disk[chunkoffset]
 
+		// commit data to chunk
 		if msg.Pad {
 			chunk.size = chunkSize
 		} else {
@@ -362,13 +366,12 @@ func (cs *chunkServer) handleClient(conn net.Conn) {
 		handle := msg.ChunkHandle
 		offset, ok := cs.offsetMap[handle]
 		if !ok {
-			//send back an err msg probably
 			conn.Close()
 			cs.mu.Unlock()
 			return
 		}
 		chunk := cs.disk[offset]
-		msg := NewGiveChunk(handle, chunk.content[:chunk.size], chunk.version, chunk.size) //might be 1 off
+		msg := NewGiveChunk(handle, chunk.content[:chunk.size], chunk.version, chunk.size)
 		dbg("re-replication: sending chunk %d (%d bytes, v%d) to another chunkserver", handle, chunk.size, chunk.version)
 		err2 := writeMsg(msg, conn)
 		if err2 != nil {
@@ -459,7 +462,7 @@ func (cs *chunkServer) pullChunk(from string, handle uint64) error {
 	return cs.applyChunk(reply)
 }
 
-// should this be an infinite for loop? to keep trying to write the multicast message also the error msg isn't used at all oops
+// primary tries to write message to all secondaries of this chunk
 func (cs *chunkServer) writeMulticastMsg(msg *Message, addr1 string) error {
 	conn, err := net.DialTimeout("tcp", addr1, 500*time.Millisecond)
 	if err != nil {
@@ -481,7 +484,7 @@ func (cs *chunkServer) writeMulticastMsg(msg *Message, addr1 string) error {
 	return nil
 }
 
-// To kill chunkserver?
+// Kills chunkserver
 func (cs *chunkServer) stopCS() {
 	close(cs.done)
 	cs.ln.Close()

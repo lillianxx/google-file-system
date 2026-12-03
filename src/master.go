@@ -2,16 +2,14 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"strconv"
-	// "strings"
 	"sync"
 	"time"
-	//"fmt"
-	"encoding/json"
 )
 
 var (
@@ -30,11 +28,11 @@ type master struct {
 	ln              net.Listener
 	fileMap         map[string]*file                //map[file name/path] --> file info
 	chunkServers    map[string]*chunkServerMetadata //map["host:port"] --> chunkserver info
-	chunkHandleMap  map[uint64]*chunkhandleStruct
-	nextChunkHandle uint64 // used for distributing chunks to chunkservers
+	chunkHandleMap  map[uint64]*chunkhandleStruct   //map[chunk handle] --> chunk handle metadata
+	nextChunkHandle uint64                          // used for distributing chunks to chunkservers
 
-	leaseDur    time.Duration
-	leaseMargin time.Duration
+	leaseDur    time.Duration // lease duration
+	leaseMargin time.Duration // time before master assigns lease again after expiration
 }
 
 type file struct {
@@ -126,7 +124,7 @@ func (m *master) handleconnection(conn net.Conn) {
 	case CSJoin:
 		go m.handleCS(conn, reader, msg.Port)
 	default:
-		conn.Close() //not chunkserver or client (improper req msg?)
+		conn.Close() //not chunkserver or client
 		return
 	}
 }
@@ -155,6 +153,7 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 		conn.SetReadDeadline(time.Now().Add(heartbeatTimeout))
 		payload, err := reader.ReadBytes('\n')
 		if err != nil {
+			// dead chunkserver handling
 			dbg("chunkserver %s is DEAD (%v)", addr, err)
 			m.mu.Lock()
 			delete(m.chunkServers, addr)
@@ -164,6 +163,8 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 				affected[handle] = handlestruct
 			}
 			cs.mu.Unlock()
+
+			// reassigning chunks
 			var copies []reassignJob
 			var leases []leaseJob
 			for handle, handlestruct := range affected {
@@ -178,7 +179,7 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 			close(cs.stopHeartbeats)
 			conn.Close()
 
-			// talk to cs after we unlock
+			// talk to new chunkservers after we unlock
 			for _, j := range leases {
 				for _, a := range j.csAddr {
 					m.sendToCS(a, NewBroadcastLease(j.csAddr, j.handle, j.version))
@@ -189,6 +190,8 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 			}
 			return
 		}
+
+		//not dead chunkserver, check message type
 		var msg Message
 		err3 := json.Unmarshal(payload, &msg)
 		if err3 != nil {
@@ -216,6 +219,7 @@ func (m *master) handleCS(conn net.Conn, reader *bufio.Reader, port int) {
 	}
 }
 
+// master sending heartbeats to chunkservers
 func (m *master) sendHeartbeats(conn net.Conn, cs *chunkServerMetadata) {
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
@@ -329,14 +333,12 @@ func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 			_, ok := m.fileMap[msg.Name]
 			m.mu.Unlock()
 			if ok {
-				//what does client need?
 				returnMsg = NewOpen(msg.Name, "")
 			} else {
 				returnMsg = NewOpen(msg.Name, FileNotFound)
 			}
 			writeMsg(returnMsg, conn)
 		case ReadRequestM:
-			// i am going to use the write Msg in message.go
 			fileName := msg.Name
 			chunkIdx := msg.ChunkIndex
 			m.mu.Lock()
@@ -372,7 +374,7 @@ func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 			err5 := writeMsg(replyMsg, conn)
 			if err5 != nil {
 				conn.Close()
-				return // need error handling here
+				return
 			}
 		case RARequestM:
 			filename := msg.Name
@@ -461,7 +463,7 @@ func (m *master) handleClient(conn net.Conn, reader *bufio.Reader) {
 			err6 := writeMsg(replyMsg, conn)
 			if err6 != nil {
 				conn.Close()
-				return // need error handling here
+				return
 			}
 
 		default:
@@ -498,7 +500,7 @@ func (m *master) allocateChunkLocked(f *file) (uint64, []string, error) {
 			break
 		}
 	}
-	if len(addrs) == 0 { //check that it's 3? not just 0??
+	if len(addrs) == 0 {
 		return 0, nil, errors.New("no chunkservers available")
 	}
 
@@ -515,7 +517,6 @@ func (m *master) allocateChunkLocked(f *file) (uint64, []string, error) {
 		cs1:         slots[0],
 		cs2:         slots[1],
 		cs3:         slots[2],
-		// placeholder for lease
 	}
 	f.chunkhandlelist = append(f.chunkhandlelist, newChunkHandleStruct)
 

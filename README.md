@@ -15,7 +15,7 @@ Please include your source code in the `src` directory and any project presentat
 
 ## Key Ideas
 
-This project implements a simplified version of Google File System in Go. It contains a single master that maintains metadata, multiple chunkservers that store file data, and clients that use a client API to interact with the file system. The master, chunkservers, and client interact through TCP messages.
+This project implements a simplified version of Google File System in Go. It contains a single master that maintains metadata, multiple chunkservers that store file data, and clients that use a client API to interact with the file system. The master, chunkservers, and client interact through TCP messages, and are implemented in **master.go**, **chunk_server.go**, **client.go**, and **messages.go**, respectively.
 
 The client API supports `Create`, `Delete`, `Open`, `Close`, `Read`, and `RecordAppend`. `RecordAppend` acts as writes, the only difference is they can only append to the end of files instead of anywhere in a file. Each client has a limit of three open files, and creating a file does not automatically open it, the client still needs to call `Open`. To call `Read` or `RecordAppend`, the client should have the file open. File data is split into 10,000 byte chunks which are stored on various chunk servers. To protect against data loss, each chunk is replicated on three different chunkservers.
 
