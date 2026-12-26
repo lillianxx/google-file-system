@@ -1,36 +1,29 @@
-# FALL2026-P3
-Project Name: Google File System Implementation
+# Google File System Implementation
 
-Use this repository for all your official project work.  Each partner's contributions should be visible via the commit history. Be sure your work is visible;  the commit history may affect your project grade.
+This project implements a simplified version of Google File System in Go, based on [*The Google File System*](https://research.google/pubs/the-google-file-system/) (Ghemawat, Gobioff, Leung, SOSP 2003). It contains a single master that maintains metadata, assigns replicas, and grants write leases to primary chunkservers; multiple chunkservers that store file data; and clients that use a client API to interact with the file system. The master, chunkservers, and client interact through TCP messages and are implemented in **master.go**, **chunk_server.go**, **client.go**, and **message.go**, respectively.
 
-Please include your source code in the `src` directory and any project presentations and documentation in the `docs` directory.  The `docs` directory already contains a few blank template files that you should use to summarize your progress at the end of sprints 1 and 2.
-
-## An on-track project should achieve the following goals at each sprint
-
-| Area | Sprint 1 | Sprint 2 |
-|---|---|---|
-| Core component | Normal-case operation working end to end. | Failure handling implemented for the stated failure model. Recovery paths exercised. |
-| Testing | A harness that can inject the faults in the failure model, with at least a few tests that check specification properties. | A set of tests for each failure mode in the failure model, checking specification properties rather than only "didn't crash". |
-| Benchmarks | Metrics chosen; benchmark code started. | Benchmarks produce numbers that vary a meaningful parameter (load, cluster size, fault rate). |
-| Demo app | Not started is fine. | Started, small, and able to demonstrate fault tolerance. |
-
-## Key Ideas
-
-This project implements a simplified version of Google File System in Go. It contains a single master that maintains metadata, multiple chunkservers that store file data, and clients that use a client API to interact with the file system. The master, chunkservers, and client interact through TCP messages, and are implemented in **master.go**, **chunk_server.go**, **client.go**, and **messages.go**, respectively.
-
-The client API supports `Create`, `Delete`, `Open`, `Close`, `Read`, and `RecordAppend`. `RecordAppend` acts as writes, the only difference is they can only append to the end of files instead of anywhere in a file. Each client has a limit of three open files, and creating a file does not automatically open it, the client still needs to call `Open`. To call `Read` or `RecordAppend`, the client should have the file open. File data is split into 10,000 byte chunks which are stored on various chunk servers. To protect against data loss, each chunk is replicated on three different chunkservers.
+The client API supports `Create`, `Delete`, `Open`, `Close`, `Read`, and `RecordAppend`. `RecordAppend` is the only write operation, allowing writing to the end of a file instead of anywhere in a file. Each client has a limit of three open files. Creating a file does not automatically open it, the client still needs to call `Open`. To call `Read` or `RecordAppend`, the client should have the file open. File data is split into 10,000 byte chunks which are stored on various chunk servers. To protect against data loss, each chunk is replicated on three different chunkservers.
 
 Key ideas:
-
-- **Lazy allocation:** chunks are allocated when data is appended.
-- **Replication:** the primary chooses RecordAppend order, replicates to each secondary, and commits locally after successful secondary acknowledgments.
+- **Lazy allocation:** chunks are allocated when data is first appended.
+- **Concurrent Appends:** the primary chooses RecordAppend order, replicates to each secondary, and commits locally after successful secondary acknowledgments. Each chunk has one lease-holding primary at a time, and the client is told an append succeeded only after every replica has it.
 - **Retries:** callers retry temporary append failures; lost acknowledgments can cause duplicates.
-- **Chunk boundaries:** RecordAppend doesn't split into chunks, unused space is padded when necessary.
-- **Read failover:** Clients will try all chunkserver replicas to read before returning Error.
-- **Failure detection and repair:** Master detects dead chunkservers through heartbeats. Masters will reassign chunks when possible, during reassignment the chunkserver can't have the lease or be read from.
-- **Leases and deletion:** 60 second RecordAppend leases, delete will delete metadata immediately.
+- **Chunk boundaries:** a write (RecordAppend) is never split across chunks. Unused space is padded when a record doesn't fit.
+- **Parallel reads:** file data goes directly between clients and chunkservers and never through the master, so many clients can read at once. Each chunk has three replicas, so a read tries each replica until one answers.
+- **Lightweight master:** the master only handles metadata. It grants a 60-second lease (the default) so the primary, not the master, orders each append. Delete removes metadata immediately, and chunkservers later drop the data through heartbeat-driven garbage collection.
+- **Failure detection and repair:** the master detects dead chunkservers through heartbeats and copies their chunks to a spare. While a chunk is being copied, the new replica can't be read from or chosen as primary. Re-replication is automatic, so each chunk returns to three replicas when a spare chunkserver is available.
 
+The repository also includes benchmarks for throughput and latency with 1–16 concurrent clients, tests for concurrent appends and concurrent reads, failure-injection tests (crashes, lost, duplicated and delayed messages, lease expiry), and a scripted multi-terminal demo.
 
+## Limitations
+
+- The master is a single point of failure and keeps all metadata in memory (no operation log).
+- Chunks are stored in memory, so a restarted chunkserver comes back empty.
+- No checksum safety.
+- One flat namespace/no directories.
+- No load balancing for chunk placement or reads.
+- A chunkserver that the master drops does not rejoin until it is restarted.
+- At least once delivery, a retried append can be stored twice.
 
 ## Requirements
 
@@ -83,57 +76,6 @@ For a single-terminal run without opening macOS Terminal windows:
 bash src/demo.sh --no-windows
 ```
 
-## Correctness tests
-
-Tests are in `src/gfs_test.go`. They start their own local clusters on dynamically assigned ports; no manually started cluster is needed.
-
-```bash
-# Full suite, without cached results
-go test ./src
-
-# Verbose output
-go test ./src -v
-
-# Specific test
-go test ./src -run '^TestAppendPrimaryCrashFailover$' -v
-```
-
-Alternatively, run `cd src` followed by `go test`.
-
-Tests cover file operations, open limits, EOF and chunk boundaries, replica failover, concurrent appends, padding, leases, crash detection, re-replication, lost acknowledgments, duplicate/delayed messages, and master-failure limitations.
-
-## Benchmarks and plots
-
-Existing benchmark output is in `src/bench.txt` and `src/bench_results.txt`, with plots in `docs/bench_out/`.
-
-To run, from the repository root:
-
-```bash
-# Skip correctness tests and run benchmarks
-go test ./src -run '^$' -bench . -benchtime=2s | tee src/bench_results.txt
-
-# Only read benchmarks
-go test ./src -run '^$' -bench '^BenchmarkRead' -benchtime=2s
-
-# Tables and CSV; graphs require matplotlib
-python3 src/plot_bench.py src/bench_results.txt --out docs/bench_out
-```
-
-Benchmarks in `src/benchmark_test.go` measure read/append throughput and latency, concurrent workloads, crash detection/recovery, re-replication, and metadata overhead. Recovery benchmarks report `recovery-ms`; their `ns/op` also includes cluster setup. Do not enable the race detector when collecting performance numbers.
-
-Optional plotting dependency setup:
-
-```bash
-python3 -m venv /tmp/gfs-plot-env
-source /tmp/gfs-plot-env/bin/activate
-python3 -m pip install matplotlib
-python3 src/plot_bench.py src/bench_results.txt --out docs/bench_out
-deactivate
-```
-
-Without matplotlib, the script still generates tables and CSV. 
-
-
 ## Build and manual startup
 
 Build the complete package, including the client and demo support:
@@ -185,3 +127,53 @@ Start another client with `-name B` to access the same files; each client opens 
 | `sleep <ms>` | Pause the client command stream |
 
 Send `kill -USR1 <pid>` to a running master or chunk server to print its state to its output/log.
+
+## Benchmarks and plots
+
+Existing benchmark output is in `src/bench.txt` and `src/bench_results.txt`, with plots in `docs/bench_out/`.
+
+To run, from the repository root:
+
+```bash
+# Skip correctness tests and run benchmarks
+go test ./src -run '^$' -bench . -benchtime=2s | tee src/bench_results.txt
+
+# Only read benchmarks
+go test ./src -run '^$' -bench '^BenchmarkRead' -benchtime=2s
+
+# Tables and CSV; graphs require matplotlib
+python3 src/plot_bench.py src/bench_results.txt --out docs/bench_out
+```
+
+Benchmarks in `src/benchmark_test.go` measure read/append throughput and latency, concurrent workloads, crash detection/recovery, re-replication, and metadata overhead. Recovery benchmarks report `recovery-ms`; their `ns/op` also includes cluster setup. Do not enable the race detector when collecting performance numbers.
+
+Optional plotting dependency setup:
+
+```bash
+python3 -m venv /tmp/gfs-plot-env
+source /tmp/gfs-plot-env/bin/activate
+python3 -m pip install matplotlib
+python3 src/plot_bench.py src/bench_results.txt --out docs/bench_out
+deactivate
+```
+
+Without matplotlib, the script still generates tables and CSV. 
+
+## Correctness tests
+
+Tests are in `src/gfs_test.go`. They start their own local clusters on dynamically assigned ports; no manually started cluster is needed.
+
+```bash
+# Full suite, without cached results
+go test ./src
+
+# Verbose output
+go test ./src -v
+
+# Specific test
+go test ./src -run '^TestAppendPrimaryCrashFailover$' -v
+```
+
+Alternatively, run `cd src` followed by `go test`.
+
+Tests cover file operations, open limits, EOF and chunk boundaries, replica failover, concurrent appends, padding, leases, crash detection, re-replication, lost acknowledgments, duplicate/delayed messages, and master-failure limitations.
